@@ -14,16 +14,29 @@ function num(v) {
  */
 export function extractUsage(data) {
   const u = data?.usage || data?.response?.usage;
-  if (!u || typeof u !== 'object') return null;
-  const prompt = num(u.prompt_tokens ?? u.input_tokens);
-  const completion = num(u.completion_tokens ?? u.output_tokens);
-  const cached = num(
-    u.prompt_tokens_details?.cached_tokens
-      ?? u.input_tokens_details?.cached_tokens
-      ?? u.cache_read_input_tokens
-      ?? u.cached_tokens
+  const hasUsage = Boolean(u && typeof u === 'object');
+  const completion = hasUsage ? num(u.completion_tokens ?? u.output_tokens) : null;
+  const prompt = hasUsage
+    ? num(
+        u.prompt_tokens
+          ?? u.input_tokens
+          ?? u.tokens
+          ?? (completion === null ? u.total_tokens : null)
+      )
+    : null;
+  const cached = hasUsage
+    ? num(
+        u.prompt_tokens_details?.cached_tokens
+          ?? u.input_tokens_details?.cached_tokens
+          ?? u.cache_read_input_tokens
+          ?? u.cached_tokens
+      )
+    : null;
+  const cost = num(
+    (hasUsage ? (u.cost ?? u.total_cost ?? u.gateway_cost ?? u.cost_usd) : null)
+      ?? data?.providerMetadata?.gateway?.cost
+      ?? data?.gateway?.cost
   );
-  const cost = num(u.cost ?? u.total_cost ?? u.gateway_cost ?? u.cost_usd);
   if (prompt === null && completion === null && cached === null && cost === null) return null;
   return {
     promptTokens: prompt || 0,

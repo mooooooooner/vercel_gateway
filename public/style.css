@@ -284,11 +284,43 @@ tbody tr:hover { background: var(--surface-2); }
 .image-preview-box { max-width: 860px; }
 .image-preview-box img { display: block; width: 100%; max-height: 68vh; object-fit: contain; background: var(--surface-2); border-radius: 10px; }
 
+/* 向量嵌入 */
+.embed-form { padding: 18px 20px; margin-bottom: 18px; }
+.embed-form textarea { min-height: 110px; font-family: inherit; }
+.embed-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.embed-chip.active { background: var(--clay-tint); border-color: var(--clay); color: var(--clay-dark); }
+.embed-form-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(160px, 1fr));
+  gap: 12px; margin-top: 8px;
+}
+.embed-summary {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 14px 18px; margin-bottom: 14px; flex-wrap: wrap;
+}
+.embed-summary-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.embed-sim-card { padding: 16px 18px; margin-bottom: 14px; }
+.embed-sim-list { display: grid; gap: 10px; }
+.embed-sim-row { display: grid; grid-template-columns: minmax(140px, 1.5fr) minmax(120px, 1fr) 72px; gap: 12px; align-items: center; }
+.embed-sim-text { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.embed-sim-bar { height: 7px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.embed-sim-bar i { display: block; height: 100%; background: var(--clay); border-radius: 999px; }
+.embed-vectors { display: grid; gap: 12px; }
+.embed-vec-card { padding: 14px 18px; }
+.embed-vec-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
+.embed-vec-title { font-weight: 500; }
+.embed-vec-meta { color: var(--ink-faint); font-size: 12px; }
+.embed-vec-preview {
+  background: var(--surface-2); border: 1px solid var(--line); border-radius: 9px;
+  padding: 9px 12px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  color: var(--ink-soft); word-break: break-all;
+}
+
 @media (max-width: 860px) {
   .stats { grid-template-columns: repeat(2, 1fr); }
   .container { padding: 20px 16px 48px; }
   .topbar { padding: 16px; }
   table { font-size: 13px; }
   .param-field { grid-template-columns: 1fr; }
-  .image-form-grid { grid-template-columns: 1fr; }
+  .image-form-grid, .embed-form-grid { grid-template-columns: 1fr; }
+  .embed-sim-row { grid-template-columns: 1fr; gap: 4px; }
 }
