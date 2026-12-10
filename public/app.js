@@ -10,12 +10,16 @@ const state = {
   paramCards: [],
   imageHistory: [],
   latestImage: null,
+  embeddingModelsLoaded: false,
+  latestEmbedding: null,
 };
 
 const PARAM_PRESETS = [
   { key: 'providerOptions', type: 'json', value: '{\n  "gateway": { "only": ["xai"] }\n}' },
   { key: 'temperature', type: 'number', value: '0.7' },
   { key: 'max_tokens', type: 'number', value: '1024' },
+  { key: 'dimensions', type: 'number', value: '1024' },
+  { key: 'encoding_format', type: 'string', value: 'float' },
 ];
 
 function newField(preset = {}) {
@@ -509,10 +513,12 @@ function switchView(view) {
   $('#view-pkeys').hidden = view !== 'pkeys';
   $('#view-params').hidden = view !== 'params';
   $('#view-images').hidden = view !== 'images';
+  $('#view-embeddings').hidden = view !== 'embeddings';
   $('#view-logs').hidden = view !== 'logs';
   if (view === 'logs') startLogStream();
   if (view === 'params') renderParamCards();
   if (view === 'images') loadImageHistory();
+  if (view === 'embeddings') loadEmbeddingModels();
   if (view === 'pkeys') loadProxyKeys();
 }
 
@@ -524,7 +530,7 @@ function renderParamCards() {
     <section class="card param-card" data-card="${card.id}">
       <div class="param-card-head">
         <label class="field model-field">模型 ID
-          <input type="text" class="param-model" value="${escapeHtml(card.model)}" placeholder="例如 xai/grok-4" />
+          <input type="text" class="param-model" value="${escapeHtml(card.model)}" placeholder="例如 xai/grok-4 或 cohere/embed-v5.0-pro" />
         </label>
         <label class="switch-inline param-enable-wrap">
           <span class="param-enable-label">${card.enabled ? '已启用' : '已停用'}</span>
@@ -1029,5 +1035,183 @@ $('#btn-image-generate').addEventListener('click', async () => {
   } finally {
     btn.disabled = false;
     btn.textContent = '生成图片';
+  }
+});
+
+// ================= 向量嵌入 =================
+function syncEmbedChips() {
+  const val = ($('#embed-model')?.value || '').trim();
+  $$('#embed-chips .embed-chip').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.model === val);
+  });
+}
+
+async function loadEmbeddingModels() {
+  syncEmbedChips();
+  if (state.embeddingModelsLoaded) return;
+  try {
+    const r = await api('/api/embeddings/models');
+    const dl = $('#embed-model-list');
+    if (dl && Array.isArray(r.items)) {
+      dl.innerHTML = r.items.map((m) =>
+        `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name || m.id)}</option>`
+      ).join('');
+      state.embeddingModelsLoaded = true;
+    }
+  } catch {}
+}
+
+function cosineSimilarity(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length || a.length === 0) return null;
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    const x = Number(a[i]);
+    const y = Number(b[i]);
+    dot += x * y;
+    na += x * x;
+    nb += y * y;
+  }
+  const denom = Math.sqrt(na) * Math.sqrt(nb);
+  return denom > 0 ? dot / denom : null;
+}
+
+function formatVectorPreview(emb) {
+  if (typeof emb === 'string') {
+    return emb.length > 140 ? `${emb.slice(0, 140)}…（base64，长度 ${emb.length}）` : emb;
+  }
+  if (!Array.isArray(emb)) return '—';
+  const head = emb.slice(0, 8).map((v) => Number(v).toFixed(5)).join(', ');
+  return emb.length > 8 ? `[${head}, …]（共 ${emb.length} 维）` : `[${head}]`;
+}
+
+function renderEmbeddingResult(res) {
+  state.latestEmbedding = res;
+  const wrap = $('#embed-result');
+  wrap.hidden = false;
+
+  const rows = Array.isArray(res.data) ? res.data : [];
+  const firstDim = rows[0]?.dimensions ?? 'base64';
+  const tokens = res.usage?.promptTokens;
+  const cost = res.usage?.cost;
+  const pills = [
+    `模型：<code>${escapeHtml(res.model)}</code>`,
+    `条数：<strong>${rows.length}</strong>`,
+    `维度：<strong>${escapeHtml(String(firstDim))}</strong>`,
+    tokens !== undefined ? `Tokens：<strong>${tokens}</strong>` : null,
+    cost ? `费用：<strong>$${Number(cost).toFixed(6)}</strong>` : null,
+    res.elapsedMs !== undefined ? `耗时：<strong>${res.elapsedMs} ms</strong>` : null,
+  ].filter(Boolean);
+  $('#embed-summary-meta').innerHTML = pills.map((p) => `<span class="pill muted">${p}</span>`).join('');
+
+  const simCard = $('#embed-sim-card');
+  const simList = $('#embed-sim-list');
+  const baseVec = rows[0]?.embedding;
+  if (rows.length >= 2 && Array.isArray(baseVec)) {
+    simCard.hidden = false;
+    simList.innerHTML = rows.map((row, idx) => {
+      const sim = cosineSimilarity(baseVec, row.embedding);
+      const pct = sim === null ? 0 : Math.max(0, Math.min(100, sim * 100));
+      return `
+        <div class="embed-sim-row">
+          <div class="embed-sim-text" title="${escapeHtml(row.text || '')}">#${idx + 1} ${escapeHtml(row.text || '')}</div>
+          <div class="embed-sim-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+          <div class="num mono">${sim === null ? '—' : sim.toFixed(4)}</div>
+        </div>`;
+    }).join('');
+  } else {
+    simCard.hidden = true;
+    simList.innerHTML = '';
+  }
+
+  const list = $('#embed-vectors');
+  list.innerHTML = rows.map((row, idx) => `
+    <article class="card embed-vec-card" data-idx="${idx}">
+      <div class="embed-vec-head">
+        <div>
+          <span class="embed-vec-title">#${idx + 1} ${escapeHtml(row.text || '(空)')}</span>
+          <span class="embed-vec-meta"> · ${row.dimensions ? `${row.dimensions} 维` : 'base64'}${row.norm != null ? ` · L2=${row.norm.toFixed(4)}` : ''}</span>
+        </div>
+        <button type="button" class="btn mini ghost embed-copy-vec">复制向量</button>
+      </div>
+      <div class="embed-vec-preview">${escapeHtml(formatVectorPreview(row.embedding))}</div>
+    </article>`).join('');
+
+  list.querySelectorAll('.embed-copy-vec').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.closest('.embed-vec-card').dataset.idx);
+      const vec = rows[idx]?.embedding;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(vec));
+        toast(`已复制第 ${idx + 1} 条向量`, 'ok');
+      } catch {
+        toast('复制失败，请手动使用「复制完整 JSON」', 'err');
+      }
+    });
+  });
+}
+
+$('#embed-model').addEventListener('input', syncEmbedChips);
+$$('#embed-chips .embed-chip').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    $('#embed-model').value = btn.dataset.model;
+    syncEmbedChips();
+  });
+});
+
+$('#btn-embed-copy-json').addEventListener('click', async () => {
+  if (!state.latestEmbedding) return;
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(state.latestEmbedding, null, 2));
+    toast('已复制完整 JSON', 'ok');
+  } catch {
+    toast('复制失败', 'err');
+  }
+});
+
+$('#btn-embed-run').addEventListener('click', async () => {
+  const errEl = $('#embed-form-error');
+  const raw = $('#embed-input').value;
+  const splitLines = $('#embed-split-lines').checked;
+  const inputs = splitLines
+    ? raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    : (raw.trim() ? [raw.trim()] : []);
+  if (inputs.length === 0) {
+    errEl.textContent = '请输入至少一条待嵌入文本';
+    errEl.hidden = false;
+    return;
+  }
+  errEl.hidden = true;
+
+  const payload = {
+    model: $('#embed-model').value.trim() || 'cohere/embed-v5.0-pro',
+    input: inputs.length === 1 ? inputs[0] : inputs,
+    encoding_format: $('#embed-encoding').value,
+  };
+  const dim = $('#embed-dimensions').value;
+  if (dim) payload.dimensions = Number(dim);
+  const inputType = $('#embed-input-type').value;
+  if (inputType) payload.inputType = inputType;
+
+  const btn = $('#btn-embed-run');
+  btn.disabled = true;
+  btn.textContent = '生成中…';
+  try {
+    const res = await api('/api/embeddings/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    renderEmbeddingResult(res);
+    toast(`已生成 ${res.data?.length || 0} 条向量`, 'ok');
+  } catch (e) {
+    if (e.message !== 'unauthorized') {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+      toast(e.message, 'err');
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '生成向量';
   }
 });

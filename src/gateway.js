@@ -1,5 +1,7 @@
 import { config } from './config.js';
 import { upstreamFetch } from './upstream-fetch.js';
+import { store, maskKey } from './store.js';
+import { log } from './logger.js';
 
 /** 简单的并发池：对 items 逐个执行 worker，最多同时运行 concurrency 个。 */
 export async function runPool(items, concurrency, worker) {
@@ -65,8 +67,13 @@ function toNumber(v) {
  * @param {string} pathName 例如 /chat/completions
  * @param {object} body
  */
-export async function forward(key, pathName, body, { method = 'POST', timeoutMs = 300000, extraHeaders = {} } = {}) {
-  const url = `${config.gatewayBaseUrl}${pathName}`;
+export async function forward(key, pathName, body, {
+  method = 'POST',
+  timeoutMs = 300000,
+  extraHeaders = {},
+  baseUrl = config.gatewayBaseUrl,
+} = {}) {
+  const url = `${baseUrl.replace(/\/$/, '')}${pathName}`;
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -88,4 +95,77 @@ export async function forward(key, pathName, body, { method = 'POST', timeoutMs 
   } finally {
     clearTimeout(t);
   }
+}
+
+const RETRYABLE = new Set([408, 409, 429, 500, 502, 503, 504]);
+const COOLDOWN_MS = 90_000; // 429 限流后该 key 冷却 90 秒，期间不再优先选中
+
+function markKey(k, status) {
+  if (status === 401 || status === 403) return { status: 'invalid' };
+  if (status === 402) return { status: 'low' };
+  if (status === 429) return { cooldownUntil: Date.now() + COOLDOWN_MS };
+  return {};
+}
+
+function snippet(text, max = 400) {
+  const s = String(text ?? '');
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/**
+ * 从 Key 池选一个向上游转发，401/402/429/5xx 自动换下一个。
+ * 成功返回 { ok, status, response, key, reqId }；失败返回 { ok:false, status, message, reqId }。
+ */
+export async function forwardWithFailover(pathName, body, {
+  extraHeaders = {},
+  method = 'POST',
+  timeoutMs,
+  scope = 'proxy',
+  proxyLabel = '',
+  baseUrl,
+  modelName,
+} = {}) {
+  const reqId = Math.random().toString(36).slice(2, 8);
+  const tried = new Set();
+  const maxAttempts = Math.min(store.pickCandidates().length || 1, 5);
+  let lastErr = null;
+  const pkPrefix = proxyLabel ? `代理「${proxyLabel}」→ ` : '';
+  const modelTag = `model=${modelName || body?.model || '?'}`;
+
+  log.debug(scope, `${pkPrefix}${pathName} ← ${modelTag} stream=${body?.stream === true} [${reqId}]`);
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const k = store.nextKey(tried);
+    if (!k) break;
+    tried.add(k.id);
+    const label = k.name || maskKey(k.key);
+    log.debug(scope, `${pkPrefix}key「${label}」 ${modelTag} 尝试 #${attempt + 1} [${reqId}]`);
+    try {
+      const upstream = await forward(k.key, pathName, body, { method, extraHeaders, timeoutMs, baseUrl });
+
+      if (!upstream.ok && (RETRYABLE.has(upstream.status) || upstream.status === 401 || upstream.status === 402 || upstream.status === 403)) {
+        const patch = markKey(k, upstream.status);
+        store.update(k.id, { failures: (k.failures || 0) + 1, lastError: `HTTP ${upstream.status}`, ...patch });
+        lastErr = { status: upstream.status, body: await upstream.text().catch(() => '') };
+        const note = patch.status ? { marked: patch.status } : (patch.cooldownUntil ? { cooldown: `${COOLDOWN_MS / 1000}s` } : undefined);
+        log.warn(scope, `${pkPrefix}key「${label}」 ${modelTag} 返回 ${upstream.status}，切换下一个 [${reqId}]`, note);
+        continue;
+      }
+
+      store.update(k.id, { requests: (k.requests || 0) + 1, lastUsed: Date.now() });
+      log.info(scope, `${pkPrefix}key「${label}」 ${modelTag} → ${upstream.status} ${body?.stream ? '(流式)' : ''} [${reqId}]`);
+      return { ok: true, status: upstream.status, response: upstream, key: k, reqId };
+    } catch (err) {
+      store.update(k.id, { failures: (k.failures || 0) + 1, lastError: String(err.message || err) });
+      lastErr = { status: 502, body: String(err.message || err) };
+      log.warn(scope, `${pkPrefix}key「${label}」 ${modelTag} 转发异常：${err.message} [${reqId}]`);
+    }
+  }
+
+  const status = lastErr?.status || 503;
+  const message = tried.size === 0
+    ? '没有可用的 key（请在管理后台添加并刷新额度）'
+    : `所有候选 key 均转发失败（尝试 ${tried.size} 个）。最后错误：${snippet(lastErr?.body || status)}`;
+  log.error(scope, `${pathName} 失败 (${status})：${message} [${reqId}]`);
+  return { ok: false, status, message, reqId, tried: tried.size };
 }

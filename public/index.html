@@ -33,6 +33,7 @@
         <button class="tab" data-view="pkeys">代理 Key</button>
         <button class="tab" data-view="params">模型参数</button>
         <button class="tab" data-view="images">图片生成</button>
+        <button class="tab" data-view="embeddings">向量嵌入</button>
         <button class="tab" data-view="logs">运行日志</button>
       </nav>
 
@@ -102,8 +103,8 @@
             <h2 class="params-title">代理 Key</h2>
             <p class="hint">
               客户端调用 <code>/v1</code> 时用 <code>Authorization: Bearer &lt;代理 Key&gt;</code> 鉴权。
-              用量按聊天接口（chat/completions、completions、messages、responses）从上游 usage 统计，
-              缓存命中率 = <code>cached_tokens / prompt_tokens</code>。不含图片与 embeddings。
+              用量按聊天与嵌入接口（chat/completions、completions、messages、responses、embeddings、search）从上游 usage 统计，
+              缓存命中率 = <code>cached_tokens / prompt_tokens</code>。不含图片生成。
             </p>
           </div>
         </section>
@@ -183,7 +184,7 @@
             <h2 class="params-title">按模型默认参数</h2>
             <p class="hint">
               每个模型单独配置请求体字段。转发时仅当客户端未传同名<strong>顶层</strong>字段才注入。
-              适用于 <code>/v1/chat/completions</code>、<code>/v1/completions</code>、<code>/v1/messages</code>、<code>/v1/responses</code>。
+              适用于 <code>/v1/chat/completions</code>、<code>/v1/completions</code>、<code>/v1/embeddings</code>、<code>/v1/messages</code>、<code>/v1/responses</code>。
               右侧开关控制模型是否启用，<code>/v1/models</code> 仅返回已配置且已启用的模型。
             </p>
           </div>
@@ -260,6 +261,92 @@
         <div id="image-history" class="image-history"></div>
         <div id="image-empty" class="empty card">还没有生成记录，输入提示词后点击「生成图片」。</div>
       </div><!-- /view-images -->
+
+      <!-- ============ 向量嵌入视图 ============ -->
+      <div id="view-embeddings" hidden>
+        <section class="card params-toolbar">
+          <div>
+            <h2 class="params-title">向量嵌入（Embeddings）</h2>
+            <p class="hint">
+              通过 Key 池调用上游 <code>/v1/embeddings</code>（兼容 OpenAI SDK 与 Vercel AI SDK <code>@ai-sdk/gateway</code>）。
+              默认模型 <code>cohere/embed-v5.0-pro</code>（128K 上下文、支持 256–2048 维输出与多语种检索）。
+            </p>
+          </div>
+        </section>
+
+        <section class="card embed-form">
+          <div class="field" style="margin-top:0">
+            模型 ID
+            <input type="text" id="embed-model" list="embed-model-list" value="cohere/embed-v5.0-pro" placeholder="例如 cohere/embed-v5.0-pro" />
+            <datalist id="embed-model-list"></datalist>
+            <div class="embed-chips" id="embed-chips">
+              <button type="button" class="btn mini ghost embed-chip" data-model="cohere/embed-v5.0-pro">cohere/embed-v5.0-pro</button>
+              <button type="button" class="btn mini ghost embed-chip" data-model="cohere/embed-v5.0-fast">cohere/embed-v5.0-fast</button>
+              <button type="button" class="btn mini ghost embed-chip" data-model="openai/text-embedding-3-small">openai/text-embedding-3-small</button>
+              <button type="button" class="btn mini ghost embed-chip" data-model="google/gemini-embedding-2">google/gemini-embedding-2</button>
+              <button type="button" class="btn mini ghost embed-chip" data-model="voyage/voyage-4-large">voyage/voyage-4-large</button>
+              <button type="button" class="btn mini ghost embed-chip" data-model="alibaba/qwen3-embedding-8b">alibaba/qwen3-embedding-8b</button>
+            </div>
+          </div>
+
+          <label class="field">
+            输入文本
+            <textarea id="embed-input" rows="5" placeholder="海边阳光明媚的一天&#10;阳光沙滩与海浪&#10;量子计算的基础原理"></textarea>
+          </label>
+          <label class="switch-inline" style="margin-top:8px; font-size:12.5px; color:var(--ink-soft);">
+            <input type="checkbox" id="embed-split-lines" checked />
+            <span>每行作为一条独立文本（批量生成，并自动计算与第 1 条的余弦相似度）</span>
+          </label>
+
+          <div class="embed-form-grid">
+            <label class="field">输出维度（dimensions）
+              <select id="embed-dimensions">
+                <option value="">默认（模型原生）</option>
+                <option value="256">256</option>
+                <option value="512">512</option>
+                <option value="768">768</option>
+                <option value="1024">1024</option>
+                <option value="1536">1536</option>
+                <option value="2048">2048</option>
+              </select>
+            </label>
+            <label class="field">编码格式（encoding_format）
+              <select id="embed-encoding">
+                <option value="float" selected>float（浮点数数组）</option>
+                <option value="base64">base64</option>
+              </select>
+            </label>
+            <label class="field">Cohere inputType（仅 cohere/*）
+              <select id="embed-input-type">
+                <option value="">默认（不指定）</option>
+                <option value="search_document">search_document（入库文档）</option>
+                <option value="search_query">search_query（检索查询）</option>
+                <option value="classification">classification（分类）</option>
+                <option value="clustering">clustering（聚类）</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="image-form-actions">
+            <button class="btn primary" id="btn-embed-run">生成向量</button>
+            <span id="embed-form-error" class="error-text" hidden></span>
+          </div>
+        </section>
+
+        <section id="embed-result" hidden>
+          <div class="card embed-summary">
+            <div class="embed-summary-meta" id="embed-summary-meta"></div>
+            <button class="btn mini" id="btn-embed-copy-json">复制完整 JSON</button>
+          </div>
+
+          <div class="card embed-sim-card" id="embed-sim-card" hidden>
+            <h2 class="params-title" style="font-size:17px; margin-bottom:10px;">余弦相似度（对比第 1 条）</h2>
+            <div id="embed-sim-list" class="embed-sim-list"></div>
+          </div>
+
+          <div id="embed-vectors" class="embed-vectors"></div>
+        </section>
+      </div><!-- /view-embeddings -->
 
       <!-- ============ 运行日志视图 ============ -->
       <div id="view-logs" hidden>
@@ -363,6 +450,6 @@
   </div>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=20261012-search-api"></script>
+  <script src="/app.js?v=20261210-embeddings"></script>
 </body>
 </html>

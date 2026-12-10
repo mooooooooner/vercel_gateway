@@ -1,10 +1,12 @@
 import express from 'express';
 import { Readable } from 'node:stream';
+import { config } from './config.js';
 import { store, maskKey } from './store.js';
 import { proxyKeyStore } from './proxy-keys.js';
 import { extractUsage, createSseUsageScanner } from './usage.js';
-import { forward } from './gateway.js';
+import { forward, forwardWithFailover } from './gateway.js';
 import { SEARCH_PROVIDERS, rewriteSearchAliasBody, buildSearchRequestBody } from './search.js';
+import { BUILTIN_EMBEDDING_MODELS, normalizeEmbeddingBody } from './embeddings.js';
 import { log } from './logger.js';
 
 // 客户端代理鉴权：Authorization: Bearer 或 x-api-key。
@@ -28,15 +30,20 @@ function proxyAuth(req, res, next) {
 
 function pickForwardHeaders(req) {
   const extra = {};
-  const version = req.get('anthropic-version');
-  const beta = req.get('anthropic-beta');
-  if (version) extra['anthropic-version'] = version;
-  if (beta) extra['anthropic-beta'] = beta;
+  for (const name of ['anthropic-version', 'anthropic-beta']) {
+    const val = req.get(name);
+    if (val) extra[name] = val;
+  }
+  for (const [name, value] of Object.entries(req.headers || {})) {
+    const lower = name.toLowerCase();
+    if (!lower.startsWith('ai-') || typeof value !== 'string' || !value) continue;
+    extra[lower] = lower === 'ai-gateway-auth-method' ? 'api-key' : value;
+  }
   return extra;
 }
 
-function mergeModelParams(clientBody) {
-  const model = clientBody?.model;
+function mergeModelParams(clientBody, modelOverride = '') {
+  const model = modelOverride || clientBody?.model;
   if (!model) return clientBody || {};
   const defaults = store.getSettings().modelParams?.[model];
   if (!defaults || typeof defaults !== 'object') return clientBody || {};
@@ -47,8 +54,7 @@ function mergeModelParams(clientBody) {
   return out;
 }
 
-const RETRYABLE = new Set([408, 409, 429, 500, 502, 503, 504]);
-const COOLDOWN_MS = 90_000; // 429 限流后该 key 冷却 1 分钟，期间不再优先选中
+export { forwardWithFailover };
 
 const EXTRA_MODELS = [
   {
@@ -68,15 +74,8 @@ const EXTRA_MODELS = [
     name: p.label,
     type: 'search',
   })),
+  ...BUILTIN_EMBEDDING_MODELS,
 ];
-
-// 根据上游状态码更新 key 状态
-function markKey(k, status) {
-  if (status === 401 || status === 403) return { status: 'invalid' };
-  if (status === 402) return { status: 'low' };
-  if (status === 429) return { cooldownUntil: Date.now() + COOLDOWN_MS }; // 限流：进入冷却
-  return {};
-}
 
 // 仅保留已配置且启用的模型，并尽量用上游元数据补全字段；
 // 上游未返回的模型回退到内置定义或最小占位。
@@ -95,66 +94,14 @@ function snippet(text, max = 400) {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
-/**
- * 从 Key 池选一个向上游转发，401/402/429/5xx 自动换下一个。
- * 成功返回 { ok, status, response, key, reqId }；失败返回 { ok:false, status, message, reqId }。
- */
-export async function forwardWithFailover(pathName, body, {
-  extraHeaders = {},
-  method = 'POST',
-  timeoutMs,
-  scope = 'proxy',
-  proxyLabel = '',
-} = {}) {
-  const reqId = Math.random().toString(36).slice(2, 8);
-  const tried = new Set();
-  const maxAttempts = Math.min(store.pickCandidates().length || 1, 5);
-  let lastErr = null;
-  const pkPrefix = proxyLabel ? `代理「${proxyLabel}」→ ` : '';
-  const modelTag = `model=${body?.model || '?'}`;
-
-  log.debug(scope, `${pkPrefix}${pathName} ← ${modelTag} stream=${body?.stream === true} [${reqId}]`);
-
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const k = store.nextKey(tried);
-    if (!k) break;
-    tried.add(k.id);
-    const label = k.name || maskKey(k.key);
-    log.debug(scope, `${pkPrefix}key「${label}」 ${modelTag} 尝试 #${attempt + 1} [${reqId}]`);
-    try {
-      const upstream = await forward(k.key, pathName, body, { method, extraHeaders, timeoutMs });
-
-      if (!upstream.ok && (RETRYABLE.has(upstream.status) || upstream.status === 401 || upstream.status === 402 || upstream.status === 403)) {
-        const patch = markKey(k, upstream.status);
-        store.update(k.id, { failures: (k.failures || 0) + 1, lastError: `HTTP ${upstream.status}`, ...patch });
-        lastErr = { status: upstream.status, body: await upstream.text().catch(() => '') };
-        const note = patch.status ? { marked: patch.status } : (patch.cooldownUntil ? { cooldown: `${COOLDOWN_MS / 1000}s` } : undefined);
-        log.warn(scope, `${pkPrefix}key「${label}」 ${modelTag} 返回 ${upstream.status}，切换下一个 [${reqId}]`, note);
-        continue;
-      }
-
-      store.update(k.id, { requests: (k.requests || 0) + 1, lastUsed: Date.now() });
-      log.info(scope, `${pkPrefix}key「${label}」 ${modelTag} → ${upstream.status} ${body?.stream ? '(流式)' : ''} [${reqId}]`);
-      return { ok: true, status: upstream.status, response: upstream, key: k, reqId };
-    } catch (err) {
-      store.update(k.id, { failures: (k.failures || 0) + 1, lastError: String(err.message || err) });
-      lastErr = { status: 502, body: String(err.message || err) };
-      log.warn(scope, `${pkPrefix}key「${label}」 ${modelTag} 转发异常：${err.message} [${reqId}]`);
-    }
-  }
-
-  const status = lastErr?.status || 503;
-  const message = tried.size === 0
-    ? '没有可用的 key（请在管理后台添加并刷新额度）'
-    : `所有候选 key 均转发失败（尝试 ${tried.size} 个）。最后错误：${snippet(lastErr?.body || status)}`;
-  log.error(scope, `${pathName} 失败 (${status})：${message} [${reqId}]`);
-  return { ok: false, status, message, reqId, tried: tried.size };
-}
-
-async function handleForward(req, res, pathName, mergeDefaults, track = false, bodyOverride = null) {
+async function handleForward(req, res, pathName, mergeDefaults, track = false, bodyOverride = null, opts = {}) {
   // bodyOverride：由 /v1/search 或搜索别名改写生成的请求体，替代客户端原始 body
   const clientBody = bodyOverride ?? req.body ?? {};
-  let body = mergeDefaults ? mergeModelParams(clientBody) : clientBody;
+  const modelOverride = opts.modelOverride || '';
+  let body = mergeDefaults ? mergeModelParams(clientBody, modelOverride) : clientBody;
+  if (typeof opts.transformBody === 'function') {
+    body = opts.transformBody(body);
+  }
   const extraHeaders = pickForwardHeaders(req);
   const wantStream = body.stream === true;
   const injected = mergeDefaults && body !== clientBody
@@ -169,7 +116,12 @@ async function handleForward(req, res, pathName, mergeDefaults, track = false, b
     log.debug('proxy', `${pathName} 注入 stream_options.include_usage`);
   }
 
-  const result = await forwardWithFailover(pathName, body, { extraHeaders, proxyLabel: req.proxyKeyLabel });
+  const result = await forwardWithFailover(pathName, body, {
+    extraHeaders,
+    proxyLabel: req.proxyKeyLabel,
+    baseUrl: opts.baseUrl,
+    modelName: modelOverride || body?.model || '?',
+  });
   if (!result.ok) {
     if (track && req.proxyKeyId) proxyKeyStore.recordFailure(req.proxyKeyId);
     return res.status(result.status).json({ error: { message: result.message, type: 'gateway_error' } });
@@ -180,7 +132,8 @@ async function handleForward(req, res, pathName, mergeDefaults, track = false, b
   const ct = result.response.headers.get('content-type');
   if (ct) res.setHeader('Content-Type', ct);
 
-  if (wantStream && result.response.body) {
+  const isSse = wantStream || Boolean(ct && ct.includes('text/event-stream'));
+  if (isSse && result.response.body) {
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
     const nodeStream = Readable.fromWeb(result.response.body);
@@ -221,7 +174,7 @@ export function createProxyRouter() {
   const router = express.Router();
   router.use(proxyAuth);
 
-  // 聊天接口开启按代理 Key 的用量统计；embeddings / images / count_tokens 不统计。
+  // 聊天与嵌入接口开启按代理 Key 的用量统计；images / count_tokens 不统计。
   // model 为搜索别名（perplexity/search 等）时改写为「底层模型 + 搜索 server tool」再转发。
   router.post('/chat/completions', (req, res) => {
     const rewritten = rewriteSearchAliasBody(req.body || {});
@@ -235,7 +188,9 @@ export function createProxyRouter() {
     handleForward(req, res, '/chat/completions', true, true);
   });
   router.post('/completions', (req, res) => handleForward(req, res, '/completions', true, true));
-  router.post('/embeddings', (req, res) => handleForward(req, res, '/embeddings', false));
+  router.post('/embeddings', (req, res) =>
+    handleForward(req, res, '/embeddings', true, true, null, { transformBody: normalizeEmbeddingBody })
+  );
   router.post('/messages', (req, res) => handleForward(req, res, '/messages', true, true));
   router.post('/messages/count_tokens', (req, res) => handleForward(req, res, '/messages/count_tokens', true));
   router.post('/responses', (req, res) => handleForward(req, res, '/responses', true, true));
@@ -274,6 +229,48 @@ export function createProxyRouter() {
       }
     }
     res.json({ object: 'list', data: buildModelList(ids, upstreamModels) });
+  });
+
+  return router;
+}
+
+/**
+ * Vercel AI SDK (@ai-sdk/gateway) 原生协议代理：
+ * 支持 baseURL 指向 /v1/ai、/v3/ai 或 /v4/ai，覆盖 /embedding-model 与 /language-model。
+ */
+export function createAiSdkRouter(version = 'v4') {
+  const router = express.Router();
+  router.use(proxyAuth);
+  const gatewayOrigin = config.gatewayBaseUrl.replace(/\/v\d+$/, '');
+  const baseUrl = `${gatewayOrigin}/${version}/ai`;
+
+  router.post('/embedding-model', (req, res) =>
+    handleForward(req, res, '/embedding-model', true, true, null, {
+      baseUrl,
+      modelOverride: req.get('ai-model-id') || '',
+    })
+  );
+  router.post('/language-model', (req, res) =>
+    handleForward(req, res, '/language-model', true, true, null, {
+      baseUrl,
+      modelOverride: req.get('ai-model-id') || '',
+    })
+  );
+  router.get('/config', async (req, res) => {
+    const result = await forwardWithFailover('/config', null, {
+      method: 'GET',
+      baseUrl,
+      extraHeaders: pickForwardHeaders(req),
+      proxyLabel: req.proxyKeyLabel,
+      modelName: 'config',
+    });
+    if (!result.ok) {
+      return res.status(result.status).json({ error: { message: result.message, type: 'gateway_error' } });
+    }
+    res.status(result.status);
+    const ct = result.response.headers.get('content-type');
+    if (ct) res.setHeader('Content-Type', ct);
+    res.send(Buffer.from(await result.response.arrayBuffer()));
   });
 
   return router;

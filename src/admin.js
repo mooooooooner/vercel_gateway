@@ -5,6 +5,7 @@ import { proxyKeyStore } from './proxy-keys.js';
 import { fetchCredits, forward, runPool } from './gateway.js';
 import { log } from './logger.js';
 import { attachImageRoutes } from './images.js';
+import { attachEmbeddingRoutes } from './embeddings.js';
 
 // 激活用的探测模型与消息：对每个 key 发一次极短 chat 请求，触发上游激活。
 const ACTIVATE_MODEL = 'zai/glm-5.2';
@@ -531,6 +532,7 @@ export function createAdminRouter() {
   });
 
   attachImageRoutes(router);
+  attachEmbeddingRoutes(router);
 
   return router;
 }

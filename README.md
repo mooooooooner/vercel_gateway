@@ -16,7 +16,8 @@
 - ✅ **负载均衡**：轮询 / 最少使用 / 余额优先 / 低额度优先 / 随机，失败自动切换下一个 Key
 - ✅ **Debug 模式 + 实时日志**：前端「运行日志」选项卡通过 SSE 实时查看每次代理的 key 选择、上游状态、重试与异常；Debug 可在页面随时开关
 - ✅ **图片生成**：管理后台「图片生成」选项卡，默认 `bytedance/seedream-5.0-pro`；可上传参考图走 `/v1/images/edits`，结果落盘到服务器并可回看历史
-- ✅ **代理 Key 管理**：后台「代理 Key」选项卡在线增删 / 启停客户端调用 `/v1` 用的 Key（支持随机生成、完整 Key 复制）；按 Key 统计聊天接口的消耗（tokens + 上游返回的美元 cost）与缓存命中率（`cached_tokens / prompt_tokens`），统计持久化到 `data/proxy-keys.json`
+- ✅ **向量嵌入（Embeddings）**：支持 `cohere/embed-v5.0-pro` 等 Vercel Embedding 模型；兼容 OpenAI `/v1/embeddings` 与 Vercel AI SDK `@ai-sdk/gateway`（`/v4/ai/embedding-model`）；支持按模型注入默认参数（如 `dimensions`、`encoding_format`、`providerOptions`）、Cohere 参数映射、代理 Key tokens/cost 统计，并在管理后台提供「向量嵌入」调试面板（含余弦相似度对比）
+- ✅ **代理 Key 管理**：后台「代理 Key」选项卡在线增删 / 启停客户端调用 `/v1` 用的 Key（支持随机生成、完整 Key 复制）；按 Key 统计聊天与嵌入接口的消耗（tokens + 上游返回的美元 cost）与缓存命中率（`cached_tokens / prompt_tokens`），统计持久化到 `data/proxy-keys.json`
 
 ## 快速开始
 
@@ -63,11 +64,47 @@ print(resp.choices[0].message.content)
 
 - `POST /v1/chat/completions`（负载均衡 + 注入默认参数 + 流式）
 - `POST /v1/completions`
-- `POST /v1/embeddings`
+- `POST /v1/embeddings`（支持 `cohere/embed-v5.0-pro` 等模型，注入默认参数 + 用量/费用统计）
+- `POST /v1/ai/embedding-model`、`/v3/ai/embedding-model`、`/v4/ai/embedding-model`（Vercel AI SDK `@ai-sdk/gateway` 原生协议）
 - `POST /v1/images/generations`
 - `POST /v1/images/edits`
 - `POST /v1/search`（Vercel 内置搜索工具封装，见下节）
 - `GET  /v1/models`（仅返回后台「模型参数」页里已配置且已启用的模型）
+
+### Vercel Embedding 模型（如 `cohere/embed-v5.0-pro`）
+
+1. **OpenAI 兼容接口（`POST /v1/embeddings`）**：
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8787/v1", api_key="sk-your-proxy-key")
+resp = client.embeddings.create(
+    model="cohere/embed-v5.0-pro",
+    input=["Sunny day at the beach", "海边阳光明媚的一天"],
+    dimensions=1024,  # Embed 5 Pro 支持 256~2048，未传时默认 2048
+)
+print(len(resp.data[0].embedding), resp.usage.prompt_tokens)
+```
+
+- 传给 `cohere/*` 模型的 `providerOptions.cohere`（如 `{"cohere": {"inputType": "search_document"}}`）会原样透传；若客户端在顶层传 `input_type` / `inputType` / `truncate` / `embedding_type` / `output_dimension` / `texts`，网关也会自动归一化为 Vercel AI Gateway 所需字段。
+- 在后台「模型参数」页添加 `cohere/embed-v5.0-pro` 并配置默认 `dimensions`、`encoding_format` 或 `providerOptions` 后，不仅会在 `GET /v1/models` 中返回，还会在调用 `/v1/embeddings` 时自动补全未传字段。
+
+2. **Vercel AI SDK（`@ai-sdk/gateway`）**：
+
+```typescript
+import { embed, createGateway } from 'ai';
+
+const gateway = createGateway({
+  baseURL: 'http://localhost:8787/v4/ai',
+  apiKey: 'sk-your-proxy-key',
+});
+
+const result = await embed({
+  model: gateway.embeddingModel('cohere/embed-v5.0-pro'),
+  value: 'Sunny day at the beach',
+});
+```
 
 ### Vercel 搜索 API（Perplexity / Exa / Tako / Browserbase / Parallel）
 
@@ -147,6 +184,8 @@ print(resp.choices[0].message.content)
 | GET | `/api/images` | 生成历史列表 |
 | GET | `/api/images/:id/file` | 读取已保存图片 `?index=` |
 | DELETE | `/api/images/:id` | 删除一条历史及其文件 |
+| GET | `/api/embeddings/models` | 获取可用 Embedding 模型列表（优先从上游 `/models` 拉取并合并内置目录） |
+| POST | `/api/embeddings/generate` | 调试生成向量 `{ model?, input, dimensions?, encoding_format?, inputType? }` |
 
 ## 数据存储
 
@@ -156,8 +195,8 @@ Key、代理 Key（含用量统计）、设置与图片生成历史以 JSON 明�
 
 ## 用量统计说明
 
-- 统计范围：仅聊天接口 `POST /v1/chat/completions`（含搜索别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`；图片与 embeddings 不计入。
-- 数据来源：上游响应的 `usage` 字段。非流式直接解析 JSON；流式请求会在客户端未指定时注入 `stream_options.include_usage` 并旁路嗅探 SSE 尾块，兼容 OpenAI / Anthropic 字段命名。
+- 统计范围：聊天接口 `POST /v1/chat/completions`（含搜索别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`，以及嵌入接口 `/v1/embeddings`、`/v{1,3,4}/ai/embedding-model`、`/v{1,3,4}/ai/language-model`；图片不计入。
+- 数据来源：上游响应的 `usage` 与 `providerMetadata.gateway.cost` 字段。非流式直接解析 JSON；流式请求会在客户端未指定时注入 `stream_options.include_usage` 并旁路嗅探 SSE 尾块，兼容 OpenAI / Anthropic / AI SDK 字段命名。
 - 缓存命中率 = `cached_tokens / prompt_tokens`（取 `prompt_tokens_details.cached_tokens` 或 `cache_read_input_tokens`）。
 - 消耗 (USD) 取上游返回的 `usage.cost` 等字段，上游未返回时该列显示 `—`，tokens 统计不受影响。
 
