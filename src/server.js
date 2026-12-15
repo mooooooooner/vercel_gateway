@@ -4,7 +4,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { config, ROOT } from './config.js';
 import { createAdminRouter } from './admin.js';
-import { createProxyRouter, createAiSdkRouter } from './proxy.js';
+import { createProxyRouter, createV2ProxyRouter, createAiSdkRouter } from './proxy.js';
 import { proxyKeyStore } from './proxy-keys.js';
 import { log } from './logger.js';
 
@@ -66,12 +66,15 @@ app.get('/api/logs/stream', (req, res) => {
 app.use('/api', createAdminRouter());
 
 // Vercel AI SDK (@ai-sdk/gateway) 原生协议代理
-for (const ver of ['v1', 'v3', 'v4']) {
+for (const ver of ['v1', 'v2', 'v3', 'v4']) {
   app.use(`/${ver}/ai`, createAiSdkRouter(ver));
 }
 
-// OpenAI 兼容代理
+// OpenAI & Cohere v1 兼容代理
 app.use('/v1', createProxyRouter());
+
+// Cohere v2 Rerank 兼容代理
+app.use('/v2', createV2ProxyRouter());
 
 app.use((err, req, res, next) => {
   log.error('server', String(err.message || err));

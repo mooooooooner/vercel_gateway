@@ -17,7 +17,8 @@
 - ✅ **Debug 模式 + 实时日志**：前端「运行日志」选项卡通过 SSE 实时查看每次代理的 key 选择、上游状态、重试与异常；Debug 可在页面随时开关
 - ✅ **图片生成**：管理后台「图片生成」选项卡，默认 `bytedance/seedream-5.0-pro`；可上传参考图走 `/v1/images/edits`，结果落盘到服务器并可回看历史
 - ✅ **向量嵌入（Embeddings）**：支持 `cohere/embed-v5.0-pro` 等 Vercel Embedding 模型；兼容 OpenAI `/v1/embeddings` 与 Vercel AI SDK `@ai-sdk/gateway`（`/v4/ai/embedding-model`）；支持按模型注入默认参数（如 `dimensions`、`encoding_format`、`providerOptions`）、Cohere 参数映射、代理 Key tokens/cost 统计，并在管理后台提供「向量嵌入」调试面板（含余弦相似度对比）
-- ✅ **代理 Key 管理**：后台「代理 Key」选项卡在线增删 / 启停客户端调用 `/v1` 用的 Key（支持随机生成、完整 Key 复制）；按 Key 统计聊天与嵌入接口的消耗（tokens + 上游返回的美元 cost）与缓存命中率（`cached_tokens / prompt_tokens`），统计持久化到 `data/proxy-keys.json`
+- ✅ **文档重排（Rerank）**：支持 `cohere/rerank-v5-pro`、`cohere/rerank-v5-fast`、`cohere/rerank-v3.5`、`voyage/rerank-3` 等 Vercel Reranking 模型；兼容 Cohere v1（`POST /v1/rerank`，支持对象文档 / `rank_fields` / `return_documents`）、Cohere v2（`POST /v2/rerank`）与 Vercel AI SDK `@ai-sdk/gateway`（`/v4/ai/reranking-model`）；支持按模型注入默认参数（`top_n`、`max_tokens_per_doc`、`providerOptions` 等）、代理 Key 用量统计，并在管理后台提供「文档重排」调试面板
+- ✅ **代理 Key 管理**：后台「代理 Key」选项卡在线增删 / 启停客户端调用 `/v1` / `/v2` 用的 Key（支持随机生成、完整 Key 复制）；按 Key 统计聊天、嵌入与重排接口的消耗（tokens + 上游返回的美元 cost）与缓存命中率（`cached_tokens / prompt_tokens`），统计持久化到 `data/proxy-keys.json`
 
 ## 快速开始
 
@@ -65,7 +66,9 @@ print(resp.choices[0].message.content)
 - `POST /v1/chat/completions`（负载均衡 + 注入默认参数 + 流式）
 - `POST /v1/completions`
 - `POST /v1/embeddings`（支持 `cohere/embed-v5.0-pro` 等模型，注入默认参数 + 用量/费用统计）
-- `POST /v1/ai/embedding-model`、`/v3/ai/embedding-model`、`/v4/ai/embedding-model`（Vercel AI SDK `@ai-sdk/gateway` 原生协议）
+- `POST /v1/rerank`（Cohere v1 重排协议，支持 `cohere/rerank-v5-pro` 等模型、对象文档、`rank_fields`、`return_documents`）
+- `POST /v2/rerank`（Cohere v2 重排协议，适配 Cohere v2 SDK 与 REST 调用）
+- `POST /v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/reranking-model`、`/v{1,2,3,4}/ai/language-model`（Vercel AI SDK `@ai-sdk/gateway` 原生协议）
 - `POST /v1/images/generations`
 - `POST /v1/images/edits`
 - `POST /v1/search`（Vercel 内置搜索工具封装，见下节）
@@ -103,6 +106,74 @@ const gateway = createGateway({
 const result = await embed({
   model: gateway.embeddingModel('cohere/embed-v5.0-pro'),
   value: 'Sunny day at the beach',
+});
+```
+
+### Vercel Rerank 模型（如 `cohere/rerank-v5-pro`）
+
+1. **Cohere v2 SDK / REST 接口（`POST /v2/rerank`）**：
+
+```python
+import cohere
+
+co = cohere.ClientV2(
+    api_key="sk-your-proxy-key",
+    base_url="http://localhost:8787",
+)
+
+resp = co.rerank(
+    model="cohere/rerank-v5-pro",
+    query="What is the capital of France?",
+    documents=[
+        "Carson City is the capital of Nevada.",
+        "The capital of France is Paris.",
+        "Berlin is the capital of Germany.",
+    ],
+    top_n=2,
+)
+print(resp.results)
+```
+
+2. **Cohere v1 接口（`POST /v1/rerank`，支持对象文档、`rank_fields`、`return_documents`）**：
+
+```bash
+curl http://localhost:8787/v1/rerank \
+  -H "Authorization: Bearer sk-your-proxy-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "cohere/rerank-v5-pro",
+    "query": "What is the capital of France?",
+    "documents": [
+      { "title": "Nevada", "text": "Carson City is the capital of Nevada." },
+      { "title": "France", "text": "Paris is the capital of France." }
+    ],
+    "rank_fields": ["title", "text"],
+    "return_documents": true,
+    "top_n": 2
+  }'
+```
+
+- 兼容常见别名参数（`topN` / `top_k` / `topK` → `top_n`、`maxTokensPerDoc` → `max_tokens_per_doc`、`returnDocuments` → `return_documents`、`rankFields` → `rank_fields`）。
+- 在后台「模型参数」页添加 `cohere/rerank-v5-pro` 并配置默认 `top_n`、`max_tokens_per_doc` 或 `providerOptions` 后，不仅会在 `GET /v1/models` 中返回（`type: "reranking"`），还会在 `/v1/rerank`、`/v2/rerank` 与 `@ai-sdk/gateway` 请求中自动补全未传字段。
+
+3. **Vercel AI SDK（`@ai-sdk/gateway`）**：
+
+```typescript
+import { rerank, createGateway } from 'ai';
+
+const gateway = createGateway({
+  baseURL: 'http://localhost:8787/v4/ai',
+  apiKey: 'sk-your-proxy-key',
+});
+
+const result = await rerank({
+  model: gateway.rerankingModel('cohere/rerank-v5-pro'),
+  query: 'What is the capital of France?',
+  documents: [
+    'Carson City is the capital of Nevada.',
+    'The capital of France is Paris.',
+  ],
+  topN: 2,
 });
 ```
 
@@ -186,6 +257,8 @@ print(resp.choices[0].message.content)
 | DELETE | `/api/images/:id` | 删除一条历史及其文件 |
 | GET | `/api/embeddings/models` | 获取可用 Embedding 模型列表（优先从上游 `/models` 拉取并合并内置目录） |
 | POST | `/api/embeddings/generate` | 调试生成向量 `{ model?, input, dimensions?, encoding_format?, inputType? }` |
+| GET | `/api/rerank/models` | 获取可用 Rerank 模型列表（优先从上游 `/models` 拉取并合并内置目录） |
+| POST | `/api/rerank/run` | 调试文档重排 `{ model?, query, documents, top_n?, max_tokens_per_doc?, apiVersion?, rank_fields?, return_documents? }` |
 
 ## 数据存储
 
@@ -195,8 +268,8 @@ Key、代理 Key（含用量统计）、设置与图片生成历史以 JSON 明�
 
 ## 用量统计说明
 
-- 统计范围：聊天接口 `POST /v1/chat/completions`（含搜索别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`，以及嵌入接口 `/v1/embeddings`、`/v{1,3,4}/ai/embedding-model`、`/v{1,3,4}/ai/language-model`；图片不计入。
-- 数据来源：上游响应的 `usage` 与 `providerMetadata.gateway.cost` 字段。非流式直接解析 JSON；流式请求会在客户端未指定时注入 `stream_options.include_usage` 并旁路嗅探 SSE 尾块，兼容 OpenAI / Anthropic / AI SDK 字段命名。
+- 统计范围：聊天接口 `POST /v1/chat/completions`（含搜索别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`，嵌入接口 `/v1/embeddings`、`/v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/language-model`，以及重排接口 `/v1/rerank`、`/v2/rerank`、`/v{1,2,3,4}/ai/reranking-model`；图片不计入。
+- 数据来源：上游响应的 `usage`、`meta.tokens` / `meta.billed_units` 与 `providerMetadata.gateway.cost` 字段。非流式直接解析 JSON；流式请求会在客户端未指定时注入 `stream_options.include_usage` 并旁路嗅探 SSE 尾块，兼容 OpenAI / Anthropic / Cohere / AI SDK 字段命名。
 - 缓存命中率 = `cached_tokens / prompt_tokens`（取 `prompt_tokens_details.cached_tokens` 或 `cache_read_input_tokens`）。
 - 消耗 (USD) 取上游返回的 `usage.cost` 等字段，上游未返回时该列显示 `—`，tokens 统计不受影响。
 

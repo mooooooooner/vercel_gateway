@@ -1,5 +1,5 @@
 // 从上游响应中提取 usage 统计（tokens / cost / 缓存命中）。
-// 兼容 OpenAI chat/completions、Responses、Anthropic messages 等字段命名。
+// 兼容 OpenAI chat/completions、Responses、Anthropic messages、Cohere Rerank 等字段命名。
 
 function num(v) {
   if (v === null || v === undefined) return null;
@@ -15,15 +15,25 @@ function num(v) {
 export function extractUsage(data) {
   const u = data?.usage || data?.response?.usage;
   const hasUsage = Boolean(u && typeof u === 'object');
-  const completion = hasUsage ? num(u.completion_tokens ?? u.output_tokens) : null;
-  const prompt = hasUsage
-    ? num(
-        u.prompt_tokens
-          ?? u.input_tokens
-          ?? u.tokens
-          ?? (completion === null ? u.total_tokens : null)
-      )
-    : null;
+  const meta = data?.meta || data?.providerMetadata?.cohere?.meta;
+  const metaTokens = meta?.tokens && typeof meta.tokens === 'object' ? meta.tokens : null;
+  const metaBilled = meta?.billed_units && typeof meta.billed_units === 'object' ? meta.billed_units : null;
+
+  const completion = num(
+    (hasUsage ? (u.completion_tokens ?? u.output_tokens) : null)
+      ?? metaTokens?.output_tokens
+      ?? metaBilled?.output_tokens
+  );
+  const prompt = num(
+    (hasUsage
+      ? (u.prompt_tokens
+        ?? u.input_tokens
+        ?? u.tokens
+        ?? (completion === null ? u.total_tokens : null))
+      : null)
+      ?? metaTokens?.input_tokens
+      ?? metaBilled?.input_tokens
+  );
   const cached = hasUsage
     ? num(
         u.prompt_tokens_details?.cached_tokens
@@ -36,6 +46,8 @@ export function extractUsage(data) {
     (hasUsage ? (u.cost ?? u.total_cost ?? u.gateway_cost ?? u.cost_usd) : null)
       ?? data?.providerMetadata?.gateway?.cost
       ?? data?.gateway?.cost
+      ?? meta?.gateway?.cost
+      ?? meta?.cost
   );
   if (prompt === null && completion === null && cached === null && cost === null) return null;
   return {
