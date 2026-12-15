@@ -1,455 +1,1140 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="gateway">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vercel Gateway · Key 管理网关</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/style.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('vgTheme');
+        if (saved) document.documentElement.setAttribute('data-theme', saved);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/style.css?v=20261215-daisyui" />
 </head>
-<body>
-  <div id="app">
-    <!-- 顶栏 -->
-    <header class="topbar">
-      <div class="brand">
-        <span class="logo">✳</span>
-        <div>
-          <h1>Gateway Manager</h1>
-          <p class="subtitle">Vercel AI Gateway · 多 Key 负载均衡与 OpenAI 兼容代理</p>
-        </div>
-      </div>
-      <div class="topbar-actions">
-        <span id="proxy-hint" class="pill muted"></span>
-        <button id="btn-token" class="btn ghost">🔑 管理令牌</button>
-      </div>
-    </header>
+<body class="bg-base-200 text-base-content min-h-screen antialiased">
+  <div class="drawer lg:drawer-open min-h-screen">
+    <input id="app-drawer" type="checkbox" class="drawer-toggle" />
 
-    <main class="container">
-      <!-- 选项卡 -->
-      <nav class="tabs">
-        <button class="tab active" data-view="keys">Key 管理</button>
-        <button class="tab" data-view="pkeys">代理 Key</button>
-        <button class="tab" data-view="params">模型参数</button>
-        <button class="tab" data-view="images">图片生成</button>
-        <button class="tab" data-view="embeddings">向量嵌入</button>
-        <button class="tab" data-view="logs">运行日志</button>
-      </nav>
-
-      <!-- ============ Key 管理视图 ============ -->
-      <div id="view-keys">
-      <!-- 统计 -->
-      <section class="stats" id="stats"></section>
-
-      <!-- 工具栏 -->
-      <section class="toolbar card">
-        <div class="toolbar-left">
-          <button class="btn primary" id="btn-add">＋ 批量添加 Key</button>
-          <div class="inline">
-            <label>并发</label>
-            <input type="number" id="concurrency" min="1" max="64" value="5" />
-            <button class="btn" id="btn-refresh">↻ 刷新全部</button>
-            <button class="btn" id="btn-refresh-selected">↻ 刷新选中</button>
-          </div>
-          <button class="btn" id="btn-activate-selected">⚡ 激活选中</button>
-          <button class="btn" id="btn-recharge">💰 批量充值额度</button>
-          <button class="btn warn" id="btn-prune">🧹 清理额度不足</button>
-          <button class="btn danger ghost" id="btn-del-selected">🗑 删除选中</button>
-        </div>
-        <div class="toolbar-right">
-          <label>负载策略</label>
-          <select id="strategy">
-            <option value="round-robin">轮询 Round-robin</option>
-            <option value="least-used">最少使用 Least-used</option>
-            <option value="highest-balance">余额优先 Highest-balance</option>
-            <option value="lowest-balance">低额度优先 Lowest-balance</option>
-            <option value="random">随机 Random</option>
-          </select>
-        </div>
-      </section>
-
-      <!-- Key 列表 -->
-      <section class="card table-card">
-        <table id="keys-table">
-          <thead>
-            <tr>
-              <th class="col-check"><input type="checkbox" id="check-all" /></th>
-              <th>名称 / Key</th>
-              <th>状态</th>
-              <th class="num">余额 (USD)</th>
-              <th class="num">已用</th>
-              <th class="num">请求 / 失败</th>
-              <th>最近检查</th>
-              <th>启用</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody id="keys-body"></tbody>
-        </table>
-        <div id="empty" class="empty" hidden>还没有 Key，点击「批量添加 Key」开始。</div>
-      </section>
-
-      <footer class="foot">
-        OpenAI / Responses：<code id="proxy-url">/v1</code>
-        · Anthropic：<code id="anthropic-url">/</code>
-      </footer>
-      </div><!-- /view-keys -->
-
-      <!-- ============ 代理 Key 视图 ============ -->
-      <div id="view-pkeys" hidden>
-        <section class="card params-toolbar">
-          <div>
-            <h2 class="params-title">代理 Key</h2>
-            <p class="hint">
-              客户端调用 <code>/v1</code> 时用 <code>Authorization: Bearer &lt;代理 Key&gt;</code> 鉴权。
-              用量按聊天与嵌入接口（chat/completions、completions、messages、responses、embeddings、search）从上游 usage 统计，
-              缓存命中率 = <code>cached_tokens / prompt_tokens</code>。不含图片生成。
-            </p>
-          </div>
-        </section>
-
-        <!-- 统计 -->
-        <section class="stats" id="pkey-stats"></section>
-
-        <!-- 工具栏 -->
-        <section class="toolbar card">
-          <div class="toolbar-left">
-            <button class="btn primary" id="btn-pk-add">＋ 添加 / 生成 Key</button>
-            <button class="btn warn ghost" id="btn-pk-reset-stats">↯ 统计清零</button>
-            <button class="btn danger ghost" id="btn-pk-del-selected">🗑 删除选中</button>
-          </div>
-          <div class="toolbar-right">
-            <span id="pk-auth-hint" class="pill muted"></span>
-          </div>
-        </section>
-
-        <!-- Key 列表 -->
-        <section class="card table-card">
-          <table id="pkeys-table">
-            <thead>
-              <tr>
-                <th class="col-check"><input type="checkbox" id="pk-check-all" /></th>
-                <th>名称 / Key</th>
-                <th class="num">请求 / 失败</th>
-                <th class="num">Tokens（入 / 出）</th>
-                <th class="num">消耗 (USD)</th>
-                <th>缓存命中率</th>
-                <th>最近使用</th>
-                <th>启用</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="pkeys-body"></tbody>
-          </table>
-          <div id="pkeys-empty" class="empty" hidden>还没有代理 Key，点击「添加 / 生成 Key」开始。删除全部后 /v1 接口将无鉴权。</div>
-        </section>
-      </div><!-- /view-pkeys -->
-
-      <!-- ============ 模型参数视图 ============ -->
-      <div id="view-params" hidden>
-        <!-- 搜索 API 设置 -->
-        <section class="card params-toolbar search-toolbar">
-          <div>
-            <h2 class="params-title">搜索 API</h2>
-            <p class="hint">
-              客户端两种用法：① <code>POST /v1/search</code>，body 传 <code>{ "query": "…" , "provider": "perplexity" }</code>；
-              ② 直接在 <code>/v1/chat/completions</code> 用 <code>model: "perplexity/search"</code>（也支持
-              <code>exa/search</code>、<code>tako/search</code>、<code>browserbase/search</code>、<code>parallel/search</code>）。
-              网关会自动改写为「底层对话模型 + Vercel 搜索工具」，回答基于实时搜索结果。计费按上游搜索工具费率（如 Perplexity $5/千次）。
-            </p>
-          </div>
-          <div class="search-settings-grid">
-            <label class="field">底层对话模型
-              <input type="text" id="search-model" placeholder="zai/glm-5.2" />
-            </label>
-            <label class="field">默认供应商
-              <select id="search-provider">
-                <option value="perplexity">Perplexity Search</option>
-                <option value="exa">Exa Search</option>
-                <option value="tako">Tako Search</option>
-                <option value="browserbase">Browserbase Search</option>
-                <option value="parallel">Parallel Search</option>
-              </select>
-            </label>
-            <label class="field">默认结果数
-              <input type="number" id="search-max-results" min="1" max="20" value="10" />
-            </label>
-            <button class="btn primary" id="btn-save-search">保存搜索设置</button>
-          </div>
-        </section>
-
-        <section class="card params-toolbar">
-          <div>
-            <h2 class="params-title">按模型默认参数</h2>
-            <p class="hint">
-              每个模型单独配置请求体字段。转发时仅当客户端未传同名<strong>顶层</strong>字段才注入。
-              适用于 <code>/v1/chat/completions</code>、<code>/v1/completions</code>、<code>/v1/embeddings</code>、<code>/v1/messages</code>、<code>/v1/responses</code>。
-              右侧开关控制模型是否启用，<code>/v1/models</code> 仅返回已配置且已启用的模型。
-            </p>
-          </div>
-          <div class="toolbar-right">
-            <button class="btn" id="btn-add-model">＋ 添加模型</button>
-            <button class="btn primary" id="btn-save-params">保存</button>
-          </div>
-        </section>
-        <div id="params-error" class="error-text params-page-error" hidden></div>
-        <div id="params-list" class="params-list"></div>
-        <div id="params-empty" class="empty card">还没有按模型配置参数，点击「添加模型」开始。</div>
-      </div><!-- /view-params -->
-
-      <!-- ============ 图片生成视图 ============ -->
-      <div id="view-images" hidden>
-        <section class="card params-toolbar">
-          <div>
-            <h2 class="params-title">图片生成</h2>
-            <p class="hint">
-              通过 Key 池调用上游图片接口。默认模型
-              <code>bytedance/seedream-5.0-pro</code>；可上传参考图走编辑接口，结果会保存在服务器。
-            </p>
-          </div>
-        </section>
-
-        <section class="card image-form">
-          <label class="field">提示词
-            <textarea id="image-prompt" rows="5" placeholder="描述你想生成的画面，例如：黄昏湖面倒映着雪山，水面平静"></textarea>
+    <!-- ============ 主内容区 ============ -->
+    <div class="drawer-content flex flex-col min-w-0 min-h-screen">
+      <!-- 顶部导航栏 -->
+      <header class="navbar sticky top-0 z-20 min-h-16 h-16 px-4 lg:px-6 bg-base-100/85 backdrop-blur-md border-b border-base-300 gap-3">
+        <div class="flex items-center gap-3 min-w-0 flex-1">
+          <label for="app-drawer" aria-label="打开导航菜单" class="btn btn-ghost btn-sm btn-square lg:hidden">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
           </label>
-          <div class="field">
-            参考图（可选，最多 8 张）
-            <p class="hint" style="margin: 4px 0 8px">有参考图时走 <code>/v1/images/edits</code>，按提示词在参考图基础上生成。</p>
-            <input type="file" id="image-refs" accept="image/*" multiple hidden />
-            <div class="ref-toolbar">
-              <button type="button" class="btn" id="btn-image-refs">＋ 上传参考图</button>
-              <button type="button" class="btn ghost" id="btn-image-refs-clear" hidden>清空</button>
+          <div class="min-w-0">
+            <h1 id="page-title" class="font-display text-lg font-semibold leading-tight truncate">Key 管理</h1>
+            <p id="page-subtitle" class="text-xs text-base-content/55 truncate hidden sm:block">统一管理 Vercel AI Gateway Key 池、额度与负载均衡策略</p>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <!-- 代理鉴权状态 -->
+          <button type="button" id="proxy-hint" class="btn btn-ghost btn-sm hidden md:inline-flex gap-1.5 font-normal text-xs border border-base-300" title="前往代理 Key 设置">
+            <span id="proxy-hint-dot" class="status status-neutral"></span>
+            <span id="proxy-hint-text">加载中…</span>
+          </button>
+
+          <!-- 接入端点弹窗 -->
+          <button type="button" id="btn-endpoints" class="btn btn-ghost btn-sm gap-1.5 border border-base-300" title="查看并复制 API 接入地址">
+            <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+            </svg>
+            <span class="hidden sm:inline">接入端点</span>
+          </button>
+
+          <!-- DaisyUI 主题切换 -->
+          <div class="dropdown dropdown-end">
+            <div tabindex="0" role="button" class="btn btn-ghost btn-sm gap-1.5 border border-base-300" title="切换界面主题">
+              <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="13.5" cy="6.5" r="1.2" fill="currentColor" />
+                <circle cx="17.5" cy="10.5" r="1.2" fill="currentColor" />
+                <circle cx="8.5" cy="7.5" r="1.2" fill="currentColor" />
+                <circle cx="6.5" cy="12.5" r="1.2" fill="currentColor" />
+                <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.5-.75 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c3.31 0 6-2.69 6-6 0-4.96-4.49-9-10-9z" />
+              </svg>
+              <span class="hidden md:inline text-xs" id="theme-current-label">主题</span>
+              <svg class="w-3 h-3 opacity-50" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M6 9l6 6 6-6" />
+              </svg>
             </div>
-            <div id="image-refs-preview" class="ref-preview" hidden></div>
-          </div>
-          <div class="image-form-grid">
-            <label class="field">模型
-              <input type="text" id="image-model" value="bytedance/seedream-5.0-pro" />
-            </label>
-            <label class="field">尺寸
-              <select id="image-size">
-                <option value="1024x1024">1K 方形 · 1024×1024</option>
-                <option value="2048x2048" selected>2K 方形 · 2048×2048</option>
-                <option value="4096x4096">4K 方形 · 4096×4096</option>
-                <option value="2560x1440">16:9 横版 · 2560×1440</option>
-                <option value="1440x2560">9:16 竖版 · 1440×2560</option>
-                <option value="2304x1728">4:3 横版 · 2304×1728</option>
-                <option value="1728x2304">3:4 竖版 · 1728×2304</option>
-              </select>
-            </label>
-            <label class="field">张数
-              <input type="number" id="image-n" min="1" max="4" value="1" />
-            </label>
-          </div>
-          <div class="image-form-actions">
-            <button class="btn primary" id="btn-image-generate">生成图片</button>
-            <span id="image-form-error" class="error-text" hidden></span>
-          </div>
-        </section>
-
-        <section id="image-latest" class="image-latest" hidden>
-          <h2 class="params-title">本次结果</h2>
-          <div id="image-latest-grid" class="image-grid"></div>
-        </section>
-
-        <section class="image-history-head">
-          <h2 class="params-title">生成历史</h2>
-          <p class="hint">保存在服务器 <code>data/images</code>，刷新后仍可查看。</p>
-        </section>
-        <div id="image-history" class="image-history"></div>
-        <div id="image-empty" class="empty card">还没有生成记录，输入提示词后点击「生成图片」。</div>
-      </div><!-- /view-images -->
-
-      <!-- ============ 向量嵌入视图 ============ -->
-      <div id="view-embeddings" hidden>
-        <section class="card params-toolbar">
-          <div>
-            <h2 class="params-title">向量嵌入（Embeddings）</h2>
-            <p class="hint">
-              通过 Key 池调用上游 <code>/v1/embeddings</code>（兼容 OpenAI SDK 与 Vercel AI SDK <code>@ai-sdk/gateway</code>）。
-              默认模型 <code>cohere/embed-v5.0-pro</code>（128K 上下文、支持 256–2048 维输出与多语种检索）。
-            </p>
-          </div>
-        </section>
-
-        <section class="card embed-form">
-          <div class="field" style="margin-top:0">
-            模型 ID
-            <input type="text" id="embed-model" list="embed-model-list" value="cohere/embed-v5.0-pro" placeholder="例如 cohere/embed-v5.0-pro" />
-            <datalist id="embed-model-list"></datalist>
-            <div class="embed-chips" id="embed-chips">
-              <button type="button" class="btn mini ghost embed-chip" data-model="cohere/embed-v5.0-pro">cohere/embed-v5.0-pro</button>
-              <button type="button" class="btn mini ghost embed-chip" data-model="cohere/embed-v5.0-fast">cohere/embed-v5.0-fast</button>
-              <button type="button" class="btn mini ghost embed-chip" data-model="openai/text-embedding-3-small">openai/text-embedding-3-small</button>
-              <button type="button" class="btn mini ghost embed-chip" data-model="google/gemini-embedding-2">google/gemini-embedding-2</button>
-              <button type="button" class="btn mini ghost embed-chip" data-model="voyage/voyage-4-large">voyage/voyage-4-large</button>
-              <button type="button" class="btn mini ghost embed-chip" data-model="alibaba/qwen3-embedding-8b">alibaba/qwen3-embedding-8b</button>
+            <div tabindex="0" class="dropdown-content bg-base-100 border border-base-300 rounded-box shadow-lg w-52 p-2 mt-2 z-30">
+              <div class="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-base-content/50">选择主题</div>
+              <ul id="theme-list" class="menu menu-sm p-0 gap-0.5 max-h-72 overflow-y-auto thin-scroll"></ul>
             </div>
           </div>
 
-          <label class="field">
-            输入文本
-            <textarea id="embed-input" rows="5" placeholder="海边阳光明媚的一天&#10;阳光沙滩与海浪&#10;量子计算的基础原理"></textarea>
-          </label>
-          <label class="switch-inline" style="margin-top:8px; font-size:12.5px; color:var(--ink-soft);">
-            <input type="checkbox" id="embed-split-lines" checked />
-            <span>每行作为一条独立文本（批量生成，并自动计算与第 1 条的余弦相似度）</span>
-          </label>
+          <!-- 管理令牌 -->
+          <button type="button" id="btn-token" class="btn btn-sm btn-outline gap-1.5">
+            <span id="token-status-dot" class="status status-neutral"></span>
+            <svg class="w-4 h-4 opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="7.5" cy="15.5" r="4.5" />
+              <path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" />
+            </svg>
+            <span class="hidden sm:inline">管理令牌</span>
+          </button>
+        </div>
+      </header>
 
-          <div class="embed-form-grid">
-            <label class="field">输出维度（dimensions）
-              <select id="embed-dimensions">
-                <option value="">默认（模型原生）</option>
-                <option value="256">256</option>
-                <option value="512">512</option>
-                <option value="768">768</option>
-                <option value="1024">1024</option>
-                <option value="1536">1536</option>
-                <option value="2048">2048</option>
-              </select>
-            </label>
-            <label class="field">编码格式（encoding_format）
-              <select id="embed-encoding">
-                <option value="float" selected>float（浮点数数组）</option>
-                <option value="base64">base64</option>
-              </select>
-            </label>
-            <label class="field">Cohere inputType（仅 cohere/*）
-              <select id="embed-input-type">
-                <option value="">默认（不指定）</option>
-                <option value="search_document">search_document（入库文档）</option>
-                <option value="search_query">search_query（检索查询）</option>
-                <option value="classification">classification（分类）</option>
-                <option value="clustering">clustering（聚类）</option>
-              </select>
-            </label>
+      <!-- 主工作区 -->
+      <main class="flex-1 w-full max-w-[1360px] mx-auto px-4 lg:px-6 py-5 lg:py-6">
+
+        <!-- ============ 1. Key 管理视图 ============ -->
+        <div id="view-keys" class="space-y-4">
+          <!-- 统计卡片（6 项均衡栅格） -->
+          <section id="stats" class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3"></section>
+
+          <!-- 主操作与筛选栏 -->
+          <section class="card card-border bg-base-100 shadow-xs">
+            <div class="p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" class="btn btn-primary btn-sm gap-1.5" id="btn-add">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                  批量添加 Key
+                </button>
+
+                <div class="join">
+                  <span class="join-item btn btn-sm btn-ghost bg-base-200/60 border border-base-300 pointer-events-none px-2.5 text-xs font-normal text-base-content/70">并发</span>
+                  <input type="number" id="concurrency" min="1" max="64" value="5" aria-label="刷新并发数" class="input input-sm join-item w-14 border-base-300 text-center tabular-nums px-1" />
+                  <button type="button" class="btn btn-sm join-item gap-1.5 border border-base-300 bg-base-100" id="btn-refresh">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" /><path d="M21 3v5h-5" /></svg>
+                    刷新全部
+                  </button>
+                </div>
+
+                <button type="button" class="btn btn-sm btn-soft btn-info gap-1.5" id="btn-recharge" title="对状态为额度不足的 Key 发起测活并刷新月额度">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" /></svg>
+                  批量充值
+                  <span id="recharge-count-badge" class="badge badge-xs badge-info hidden">0</span>
+                </button>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <label for="strategy" class="text-xs text-base-content/60 whitespace-nowrap">负载策略</label>
+                <select id="strategy" class="select select-sm w-48">
+                  <option value="round-robin">轮询 Round-robin</option>
+                  <option value="least-used">最少使用 Least-used</option>
+                  <option value="highest-balance">余额优先 Highest-balance</option>
+                  <option value="lowest-balance">低额度优先 Lowest-balance</option>
+                  <option value="random">随机 Random</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- 状态筛选 + 搜索栏 -->
+            <div class="px-3.5 py-2.5 border-t border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-2.5">
+              <div id="keys-status-filters" class="flex flex-wrap items-center gap-1">
+                <button type="button" class="btn btn-xs btn-neutral" data-status="all">全部 <span class="opacity-70 ml-0.5 tabular-nums" data-count="all">0</span></button>
+                <button type="button" class="btn btn-xs btn-ghost" data-status="ok">正常 <span class="opacity-70 ml-0.5 tabular-nums" data-count="ok">0</span></button>
+                <button type="button" class="btn btn-xs btn-ghost" data-status="low">额度不足 <span class="opacity-70 ml-0.5 tabular-nums" data-count="low">0</span></button>
+                <button type="button" class="btn btn-xs btn-ghost" data-status="invalid">失效 / 异常 <span class="opacity-70 ml-0.5 tabular-nums" data-count="invalid">0</span></button>
+                <button type="button" class="btn btn-xs btn-ghost" data-status="unknown">未检查 <span class="opacity-70 ml-0.5 tabular-nums" data-count="unknown">0</span></button>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <label class="input input-sm w-56 sm:w-64">
+                  <svg class="w-3.5 h-3.5 opacity-50 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                  <input type="text" id="keys-search" placeholder="搜索名称、Key 或错误信息…" class="grow text-xs" />
+                  <button type="button" id="keys-search-clear" class="btn btn-ghost btn-xs btn-circle hidden" aria-label="清空搜索">×</button>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          <!-- 勾选后的上下文批量操作栏 -->
+          <section id="keys-bulk-bar" class="card card-border border-primary/40 bg-primary/8 px-3.5 py-2.5 flex-row flex-wrap items-center justify-between gap-2.5" hidden>
+            <div class="flex items-center gap-2 text-sm">
+              <span class="badge badge-primary badge-sm tabular-nums" id="keys-selected-count">0</span>
+              <span class="font-medium">已选中 Key</span>
+              <button type="button" id="btn-keys-clear-sel" class="btn btn-ghost btn-xs text-base-content/65">取消选择</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" class="btn btn-xs bg-base-100 border-base-300 gap-1" id="btn-refresh-selected">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" /><path d="M21 3v5h-5" /></svg>
+                刷新选中
+              </button>
+              <button type="button" class="btn btn-xs btn-soft btn-primary gap-1" id="btn-activate-selected">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" /></svg>
+                激活选中
+              </button>
+              <button type="button" class="btn btn-xs btn-soft btn-success" id="btn-enable-selected">批量启用</button>
+              <button type="button" class="btn btn-xs btn-ghost border border-base-300 bg-base-100" id="btn-disable-selected">批量停用</button>
+              <button type="button" class="btn btn-xs btn-soft btn-error gap-1" id="btn-del-selected">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" /></svg>
+                删除选中
+              </button>
+            </div>
+          </section>
+
+          <!-- Key 列表表格 -->
+          <section class="card card-border bg-base-100 shadow-xs overflow-hidden">
+            <div class="overflow-x-auto">
+              <table id="keys-table" class="table table-sm">
+                <thead class="bg-base-200/70 text-xs text-base-content/65">
+                  <tr>
+                    <th class="w-10 text-center">
+                      <input type="checkbox" id="check-all" class="checkbox checkbox-xs checkbox-primary" aria-label="全选" />
+                    </th>
+                    <th class="sort-th min-w-[210px]" data-sort-table="keys" data-sort-key="name">名称 / Key <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th w-28" data-sort-table="keys" data-sort-key="status">状态 <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th text-right w-32" data-sort-table="keys" data-sort-key="balance">余额 (USD) <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th text-right w-28" data-sort-table="keys" data-sort-key="totalUsed">已用 <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th text-right w-32" data-sort-table="keys" data-sort-key="requests">请求 / 失败 <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th w-36" data-sort-table="keys" data-sort-key="lastChecked">最近检查 <span class="sort-ind opacity-45"></span></th>
+                    <th class="text-center w-20">启用</th>
+                    <th class="text-right w-36">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="keys-body"></tbody>
+              </table>
+            </div>
+
+            <!-- 空态：尚无任何 Key -->
+            <div id="empty" class="py-14 px-6 text-center space-y-3" hidden>
+              <div class="w-12 h-12 mx-auto rounded-2xl bg-base-200 border border-base-300 grid place-items-center text-base-content/45">
+                <svg class="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="7.5" cy="15.5" r="4.5" /><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" /></svg>
+              </div>
+              <div class="text-sm font-medium text-base-content/80">还没有配置任何 Vercel Gateway Key</div>
+              <p class="text-xs text-base-content/55">粘贴一个或多个上游 Key，网关将自动开启负载均衡与故障转移。</p>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-empty-add">＋ 批量添加 Key</button>
+            </div>
+
+            <!-- 空态：筛选无匹配 -->
+            <div id="keys-no-match" class="py-12 px-6 text-center space-y-2.5" hidden>
+              <div class="text-sm text-base-content/70">当前筛选条件下没有匹配的 Key</div>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-300" id="btn-keys-reset-filter">清除筛选条件</button>
+            </div>
+          </section>
+
+          <!-- 底部快捷接入地址栏 -->
+          <footer class="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pt-1 text-xs text-base-content/60">
+            <button type="button" class="inline-flex items-center gap-1.5 hover:text-base-content transition-colors cursor-pointer copy-endpoint" data-endpoint-path="/v1" title="点击复制">
+              <span>OpenAI / Responses:</span>
+              <code id="proxy-url">/v1</code>
+            </button>
+            <span class="opacity-30">·</span>
+            <button type="button" class="inline-flex items-center gap-1.5 hover:text-base-content transition-colors cursor-pointer copy-endpoint" data-endpoint-path="" title="点击复制">
+              <span>Anthropic:</span>
+              <code id="anthropic-url">/</code>
+            </button>
+            <span class="opacity-30">·</span>
+            <button type="button" class="inline-flex items-center gap-1.5 hover:text-base-content transition-colors cursor-pointer copy-endpoint" data-endpoint-path="/v2/rerank" title="点击复制">
+              <span>Cohere Rerank:</span>
+              <code id="rerank-url">/v2/rerank</code>
+            </button>
+            <span class="opacity-30">·</span>
+            <button type="button" class="inline-flex items-center gap-1.5 hover:text-base-content transition-colors cursor-pointer copy-endpoint" data-endpoint-path="/v4/ai" title="点击复制">
+              <span>AI SDK:</span>
+              <code id="aisdk-url">/v4/ai</code>
+            </button>
+          </footer>
+        </div><!-- /view-keys -->
+
+        <!-- ============ 2. 代理 Key 视图 ============ -->
+        <div id="view-pkeys" class="space-y-4" hidden>
+          <!-- 统计卡片（5 项均衡栅格） -->
+          <section id="pkey-stats" class="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3"></section>
+
+          <!-- 工具与筛选栏 -->
+          <section class="card card-border bg-base-100 shadow-xs">
+            <div class="p-3.5 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" class="btn btn-primary btn-sm gap-1.5" id="btn-pk-add">
+                  <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+                  添加 / 生成 Key
+                </button>
+                <button type="button" class="btn btn-sm btn-soft btn-warning gap-1.5" id="btn-pk-reset-stats">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
+                  全部统计清零
+                </button>
+              </div>
+              <div class="flex items-center gap-2">
+                <span id="pk-auth-hint" class="badge badge-sm badge-soft badge-neutral gap-1.5"></span>
+              </div>
+            </div>
+
+            <div class="px-3.5 py-2.5 border-t border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-2.5">
+              <div id="pkeys-status-filters" class="flex flex-wrap items-center gap-1">
+                <button type="button" class="btn btn-xs btn-neutral" data-pk-filter="all">全部 <span class="opacity-70 ml-0.5 tabular-nums" data-pk-count="all">0</span></button>
+                <button type="button" class="btn btn-xs btn-ghost" data-pk-filter="enabled">已启用 <span class="opacity-70 ml-0.5 tabular-nums" data-pk-count="enabled">0</span></button>
+                <button type="button" class="btn btn-xs btn-ghost" data-pk-filter="disabled">已停用 <span class="opacity-70 ml-0.5 tabular-nums" data-pk-count="disabled">0</span></button>
+              </div>
+              <label class="input input-sm w-56 sm:w-64">
+                <svg class="w-3.5 h-3.5 opacity-50 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                <input type="text" id="pkeys-search" placeholder="搜索代理 Key 名称或前缀…" class="grow text-xs" />
+                <button type="button" id="pkeys-search-clear" class="btn btn-ghost btn-xs btn-circle hidden" aria-label="清空搜索">×</button>
+              </label>
+            </div>
+          </section>
+
+          <!-- 代理 Key 勾选批量操作栏 -->
+          <section id="pkeys-bulk-bar" class="card card-border border-primary/40 bg-primary/8 px-3.5 py-2.5 flex-row flex-wrap items-center justify-between gap-2.5" hidden>
+            <div class="flex items-center gap-2 text-sm">
+              <span class="badge badge-primary badge-sm tabular-nums" id="pkeys-selected-count">0</span>
+              <span class="font-medium">已选中代理 Key</span>
+              <button type="button" id="btn-pkeys-clear-sel" class="btn btn-ghost btn-xs text-base-content/65">取消选择</button>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" class="btn btn-xs btn-soft btn-success" id="btn-pk-enable-selected">批量启用</button>
+              <button type="button" class="btn btn-xs btn-ghost border border-base-300 bg-base-100" id="btn-pk-disable-selected">批量停用</button>
+              <button type="button" class="btn btn-xs btn-soft btn-warning" id="btn-pk-reset-selected">清零选中统计</button>
+              <button type="button" class="btn btn-xs btn-soft btn-error" id="btn-pk-del-selected">删除选中</button>
+            </div>
+          </section>
+
+          <!-- 代理 Key 列表 -->
+          <section class="card card-border bg-base-100 shadow-xs overflow-hidden">
+            <div class="overflow-x-auto">
+              <table id="pkeys-table" class="table table-sm">
+                <thead class="bg-base-200/70 text-xs text-base-content/65">
+                  <tr>
+                    <th class="w-10 text-center">
+                      <input type="checkbox" id="pk-check-all" class="checkbox checkbox-xs checkbox-primary" aria-label="全选代理 Key" />
+                    </th>
+                    <th class="sort-th min-w-[200px]" data-sort-table="pkeys" data-sort-key="name">名称 / Key <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th text-right w-28" data-sort-table="pkeys" data-sort-key="requests">请求 / 失败 <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th text-right w-36" data-sort-table="pkeys" data-sort-key="tokens">Tokens（入 / 出） <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th text-right w-28" data-sort-table="pkeys" data-sort-key="cost">消耗 (USD) <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th w-40" data-sort-table="pkeys" data-sort-key="hitRate">缓存命中率 <span class="sort-ind opacity-45"></span></th>
+                    <th class="sort-th w-36" data-sort-table="pkeys" data-sort-key="lastUsed">最近使用 <span class="sort-ind opacity-45"></span></th>
+                    <th class="text-center w-20">启用</th>
+                    <th class="text-right w-36">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="pkeys-body"></tbody>
+              </table>
+            </div>
+
+            <div id="pkeys-empty" class="py-14 px-6 text-center space-y-3" hidden>
+              <div class="text-sm font-medium text-base-content/80">还没有代理 Key</div>
+              <p class="text-xs text-base-content/55">当前 <code>/v1</code> 与 <code>/v2</code> 接口未开启鉴权。点击「添加 / 生成 Key」为客户端分配访问密钥。</p>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-pk-empty-add">＋ 添加 / 生成 Key</button>
+            </div>
+
+            <div id="pkeys-no-match" class="py-12 px-6 text-center space-y-2.5" hidden>
+              <div class="text-sm text-base-content/70">没有匹配的代理 Key</div>
+              <button type="button" class="btn btn-sm btn-ghost border border-base-300" id="btn-pkeys-reset-filter">清除筛选</button>
+            </div>
+          </section>
+
+          <div class="alert alert-soft text-xs py-2.5 px-4 border border-base-300 bg-base-100/70">
+            <svg class="w-4 h-4 opacity-60 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></svg>
+            <span>客户端调用 <code>/v1</code> / <code>/v2</code> 时携带 <code>Authorization: Bearer &lt;代理 Key&gt;</code>。用量统计覆盖 chat、completions、messages、responses、embeddings、rerank、search（不含图片生成）；缓存命中率 = <code>cached_tokens / prompt_tokens</code>。</span>
           </div>
+        </div><!-- /view-pkeys -->
 
-          <div class="image-form-actions">
-            <button class="btn primary" id="btn-embed-run">生成向量</button>
-            <span id="embed-form-error" class="error-text" hidden></span>
+        <!-- ============ 3. 模型参数视图 ============ -->
+        <div id="view-params" class="space-y-4" hidden>
+          <!-- 搜索 API 设置卡片 -->
+          <section class="card card-border bg-base-100 shadow-xs">
+            <div class="p-4 sm:p-5 space-y-4">
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2">
+                    <h2 class="font-display text-base font-semibold">搜索 API 默认配置</h2>
+                    <span class="badge badge-xs badge-soft badge-primary">POST /v1/search</span>
+                  </div>
+                  <p class="text-xs text-base-content/65 leading-relaxed max-w-3xl">
+                    支持 <code>POST /v1/search</code> 或在 <code>/v1/chat/completions</code> 使用别名模型 <code>perplexity/search</code>、<code>exa/search</code>、<code>tako/search</code>、<code>browserbase/search</code>、<code>parallel/search</code>。网关自动改写为「底层对话模型 + 搜索工具」。
+                  </p>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-end">
+                <fieldset class="fieldset py-0 lg:col-span-5">
+                  <legend class="fieldset-legend text-xs py-1">底层对话模型</legend>
+                  <input type="text" id="search-model" placeholder="zai/glm-5.2" class="input input-sm w-full font-mono text-xs" />
+                </fieldset>
+                <fieldset class="fieldset py-0 lg:col-span-3">
+                  <legend class="fieldset-legend text-xs py-1">默认供应商</legend>
+                  <select id="search-provider" class="select select-sm w-full">
+                    <option value="perplexity">Perplexity Search</option>
+                    <option value="exa">Exa Search</option>
+                    <option value="tako">Tako Search</option>
+                    <option value="browserbase">Browserbase Search</option>
+                    <option value="parallel">Parallel Search</option>
+                  </select>
+                </fieldset>
+                <fieldset class="fieldset py-0 lg:col-span-2">
+                  <legend class="fieldset-legend text-xs py-1">默认结果数</legend>
+                  <input type="number" id="search-max-results" min="1" max="20" value="10" class="input input-sm w-full tabular-nums" />
+                </fieldset>
+                <div class="lg:col-span-2">
+                  <button type="button" class="btn btn-primary btn-sm w-full" id="btn-save-search">保存搜索设置</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- 按模型默认参数控制栏 -->
+          <section class="card card-border bg-base-100 shadow-xs p-4 space-y-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="font-display text-base font-semibold">按模型默认参数与启用开关</h2>
+                  <span id="params-count-badge" class="badge badge-xs badge-ghost tabular-nums">0 个模型</span>
+                  <span id="params-dirty-badge" class="badge badge-xs badge-warning gap-1" hidden>
+                    <span class="status status-warning status-xs"></span>未保存更改
+                  </span>
+                </div>
+                <p class="text-xs text-base-content/65">
+                  仅当客户端未传同名<strong>顶层</strong>字段时注入；停用的模型不会出现在 <code>GET /v1/models</code> 返回列表中。
+                </p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" class="btn btn-sm btn-ghost border border-base-300" id="btn-reset-params" hidden>放弃更改</button>
+                <button type="button" class="btn btn-sm btn-outline gap-1" id="btn-add-model">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14" /></svg>
+                  添加模型
+                </button>
+                <button type="button" class="btn btn-primary btn-sm gap-1.5" id="btn-save-params">
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" /><path d="M17 21v-8H7v8M7 3v5h8" /></svg>
+                  保存配置
+                </button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-base-200">
+              <label class="input input-sm w-full sm:w-72">
+                <svg class="w-3.5 h-3.5 opacity-50 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                <input type="text" id="params-search" placeholder="筛选模型 ID 或字段名…" class="grow text-xs" />
+                <button type="button" id="params-search-clear" class="btn btn-ghost btn-xs btn-circle hidden" aria-label="清空">×</button>
+              </label>
+              <span class="text-xs text-base-content/50">提示：支持为 Chat、Embedding、Rerank 任意模型配置预设字段</span>
+            </div>
+          </section>
+
+          <div id="params-error" class="alert alert-error alert-soft text-xs py-2.5" hidden></div>
+          <div id="params-list" class="space-y-3"></div>
+
+          <div id="params-empty" class="card card-border bg-base-100 py-14 px-6 text-center space-y-3">
+            <div class="text-sm font-medium text-base-content/80">还没有配置任何模型参数</div>
+            <p class="text-xs text-base-content/55">添加模型以控制 <code>/v1/models</code> 输出列表，并为不同模型自动注入默认参数。</p>
+            <div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-params-empty-add">＋ 添加第一个模型</button>
+            </div>
           </div>
-        </section>
+        </div><!-- /view-params -->
 
-        <section id="embed-result" hidden>
-          <div class="card embed-summary">
-            <div class="embed-summary-meta" id="embed-summary-meta"></div>
-            <button class="btn mini" id="btn-embed-copy-json">复制完整 JSON</button>
+        <!-- ============ 4. 图片生成视图 ============ -->
+        <div id="view-images" class="space-y-5" hidden>
+          <section class="card card-border bg-base-100 shadow-xs overflow-hidden">
+            <div class="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <!-- 左侧：提示词与参数 -->
+              <div class="lg:col-span-7 flex flex-col gap-3">
+                <fieldset class="fieldset py-0">
+                  <div class="flex items-center justify-between gap-2 pb-1">
+                    <legend class="fieldset-legend text-xs py-0">提示词</legend>
+                    <div class="flex items-center gap-1.5">
+                      <span id="image-prompt-chars" class="text-[11px] text-base-content/45 tabular-nums">0 字</span>
+                      <button type="button" id="btn-image-sample" class="btn btn-ghost btn-xs text-primary">填入示例</button>
+                      <button type="button" id="btn-image-clear" class="btn btn-ghost btn-xs text-base-content/55">清空</button>
+                    </div>
+                  </div>
+                  <textarea id="image-prompt" rows="5" class="textarea w-full min-h-[136px] text-sm leading-relaxed" placeholder="描述你想生成的画面，例如：黄昏时分雪山倒映在平静的湖面上，胶片质感，温暖柔和的光线"></textarea>
+                </fieldset>
+
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <fieldset class="fieldset py-0 sm:col-span-5">
+                    <legend class="fieldset-legend text-xs py-1">模型</legend>
+                    <input type="text" id="image-model" value="bytedance/seedream-5.0-pro" class="input input-sm w-full font-mono text-xs" />
+                  </fieldset>
+                  <fieldset class="fieldset py-0 sm:col-span-5">
+                    <legend class="fieldset-legend text-xs py-1">输出尺寸</legend>
+                    <select id="image-size" class="select select-sm w-full">
+                      <option value="1024x1024">1K 方形 · 1024×1024</option>
+                      <option value="2048x2048" selected>2K 方形 · 2048×2048</option>
+                      <option value="4096x4096">4K 方形 · 4096×4096</option>
+                      <option value="2560x1440">16:9 横版 · 2560×1440</option>
+                      <option value="1440x2560">9:16 竖版 · 1440×2560</option>
+                      <option value="2304x1728">4:3 横版 · 2304×1728</option>
+                      <option value="1728x2304">3:4 竖版 · 1728×2304</option>
+                    </select>
+                  </fieldset>
+                  <fieldset class="fieldset py-0 sm:col-span-2">
+                    <legend class="fieldset-legend text-xs py-1">张数</legend>
+                    <input type="number" id="image-n" min="1" max="4" value="1" class="input input-sm w-full text-center tabular-nums" />
+                  </fieldset>
+                </div>
+              </div>
+
+              <!-- 右侧：参考图拖拽上传区 -->
+              <div class="lg:col-span-5 flex flex-col">
+                <div class="flex items-center justify-between gap-2 pb-1">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-semibold text-base-content">参考图（可选）</span>
+                    <span id="image-refs-count" class="badge badge-xs badge-ghost tabular-nums">0 / 8</span>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-xs text-error" id="btn-image-refs-clear" hidden>清空参考图</button>
+                </div>
+
+                <input type="file" id="image-refs" accept="image/*" multiple class="hidden" />
+                <div id="image-dropzone" role="button" tabindex="0" class="flex-1 min-h-[136px] border-2 border-dashed border-base-300 rounded-box p-4 flex flex-col items-center justify-center text-center gap-1.5 bg-base-200/35 hover:border-primary/60 hover:bg-base-200/60 transition-colors cursor-pointer">
+                  <div class="w-9 h-9 rounded-xl bg-base-100 border border-base-300 grid place-items-center text-base-content/55">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
+                  </div>
+                  <div class="text-xs font-medium text-base-content/80">点击选择、拖拽或 <kbd class="kbd kbd-xs">Ctrl+V</kbd> 粘贴参考图</div>
+                  <div class="text-[11px] text-base-content/50">单张 ≤ 8MB · 有参考图时自动走 <code>/v1/images/edits</code></div>
+                </div>
+
+                <div id="image-refs-preview" class="grid grid-cols-4 gap-2 mt-2.5" hidden></div>
+              </div>
+            </div>
+
+            <!-- 底部提交栏 -->
+            <div class="px-4 sm:px-5 py-3 border-t border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <span id="image-form-error" class="text-xs text-error font-medium" hidden></span>
+                <span class="text-xs text-base-content/50 hidden sm:inline">快捷键 <kbd class="kbd kbd-xs">Ctrl</kbd> + <kbd class="kbd kbd-xs">Enter</kbd> 生成</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm px-5 gap-1.5" id="btn-image-generate">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3z" /></svg>
+                生成图片
+              </button>
+            </div>
+          </section>
+
+          <!-- 本次生成结果 -->
+          <section id="image-latest" class="space-y-3" hidden>
+            <div class="flex items-center gap-2">
+              <h2 class="font-display text-base font-semibold">本次结果</h2>
+              <span class="badge badge-xs badge-primary badge-soft">最新</span>
+            </div>
+            <div id="image-latest-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></div>
+          </section>
+
+          <!-- 历史画廊 -->
+          <section class="space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-2">
+                <h2 class="font-display text-base font-semibold">生成历史</h2>
+                <span id="image-history-count" class="badge badge-xs badge-ghost tabular-nums">0</span>
+                <span class="text-xs text-base-content/50 hidden sm:inline">持久化在服务器 <code>data/images</code></span>
+              </div>
+              <label class="input input-sm w-full sm:w-60">
+                <svg class="w-3.5 h-3.5 opacity-50 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                <input type="text" id="image-history-search" placeholder="搜索历史提示词或模型…" class="grow text-xs" />
+              </label>
+            </div>
+
+            <div id="image-history" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4"></div>
+            <div id="image-empty" class="card card-border bg-base-100 py-14 px-6 text-center space-y-2">
+              <div class="text-sm font-medium text-base-content/75">还没有生成记录</div>
+              <p class="text-xs text-base-content/55">输入提示词（可选附加参考图）并点击「生成图片」开始创作。</p>
+            </div>
+          </section>
+        </div><!-- /view-images -->
+
+        <!-- ============ 5. 向量嵌入视图 ============ -->
+        <div id="view-embeddings" class="space-y-4" hidden>
+          <section class="card card-border bg-base-100 shadow-xs overflow-hidden">
+            <div class="p-4 sm:p-5 space-y-4">
+              <!-- 模型选择 -->
+              <fieldset class="fieldset py-0">
+                <legend class="fieldset-legend text-xs py-1">模型 ID（支持 OpenAI SDK 与 <code>@ai-sdk/gateway</code>）</legend>
+                <input type="text" id="embed-model" list="embed-model-list" value="cohere/embed-v5.0-pro" placeholder="例如 cohere/embed-v5.0-pro" class="input input-sm w-full font-mono text-xs" />
+                <datalist id="embed-model-list"></datalist>
+                <div class="flex flex-wrap gap-1.5 mt-2" id="embed-chips">
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono embed-chip" data-model="cohere/embed-v5.0-pro">cohere/embed-v5.0-pro</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono embed-chip" data-model="cohere/embed-v5.0-fast">cohere/embed-v5.0-fast</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono embed-chip" data-model="openai/text-embedding-3-small">openai/text-embedding-3-small</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono embed-chip" data-model="google/gemini-embedding-2">google/gemini-embedding-2</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono embed-chip" data-model="voyage/voyage-4-large">voyage/voyage-4-large</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono embed-chip" data-model="alibaba/qwen3-embedding-8b">alibaba/qwen3-embedding-8b</button>
+                </div>
+              </fieldset>
+
+              <!-- 文本输入 -->
+              <fieldset class="fieldset py-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <div class="flex items-center gap-2">
+                    <legend class="fieldset-legend text-xs py-0">输入文本</legend>
+                    <span id="embed-line-count" class="badge badge-xs badge-ghost tabular-nums">0 条</span>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <button type="button" id="btn-embed-sample" class="btn btn-ghost btn-xs text-primary">填入对比示例</button>
+                    <button type="button" id="btn-embed-clear" class="btn btn-ghost btn-xs text-base-content/55">清空</button>
+                  </div>
+                </div>
+                <textarea id="embed-input" rows="5" class="textarea w-full text-sm leading-relaxed" placeholder="海边阳光明媚的一天&#10;阳光沙滩与海浪&#10;量子计算的基础原理"></textarea>
+                <label class="inline-flex items-center gap-2 mt-1.5 text-xs text-base-content/70 cursor-pointer w-fit">
+                  <input type="checkbox" id="embed-split-lines" class="checkbox checkbox-xs checkbox-primary" checked />
+                  <span>每行作为一条独立文本（批量嵌入，并自动计算余弦相似度矩阵）</span>
+                </label>
+              </fieldset>
+
+              <!-- 选项栅格 -->
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <fieldset class="fieldset py-0">
+                  <legend class="fieldset-legend text-xs py-1">输出维度（dimensions）</legend>
+                  <select id="embed-dimensions" class="select select-sm w-full">
+                    <option value="">默认（模型原生）</option>
+                    <option value="256">256</option>
+                    <option value="512">512</option>
+                    <option value="768">768</option>
+                    <option value="1024">1024</option>
+                    <option value="1536">1536</option>
+                    <option value="2048">2048</option>
+                  </select>
+                </fieldset>
+                <fieldset class="fieldset py-0">
+                  <legend class="fieldset-legend text-xs py-1">编码格式（encoding_format）</legend>
+                  <select id="embed-encoding" class="select select-sm w-full">
+                    <option value="float" selected>float（浮点数数组）</option>
+                    <option value="base64">base64</option>
+                  </select>
+                </fieldset>
+                <fieldset class="fieldset py-0">
+                  <div class="flex items-center justify-between py-1">
+                    <legend class="fieldset-legend text-xs py-0">Cohere inputType</legend>
+                    <span id="embed-cohere-hint" class="badge badge-xs badge-soft badge-primary">cohere/* 生效</span>
+                  </div>
+                  <select id="embed-input-type" class="select select-sm w-full">
+                    <option value="">默认（不指定）</option>
+                    <option value="search_document">search_document（入库文档）</option>
+                    <option value="search_query">search_query（检索查询）</option>
+                    <option value="classification">classification（分类）</option>
+                    <option value="clustering">clustering（聚类）</option>
+                  </select>
+                </fieldset>
+              </div>
+            </div>
+
+            <div class="px-4 sm:px-5 py-3 border-t border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <span id="embed-form-error" class="text-xs text-error font-medium" hidden></span>
+                <span class="text-xs text-base-content/50 hidden sm:inline">快捷键 <kbd class="kbd kbd-xs">Ctrl</kbd> + <kbd class="kbd kbd-xs">Enter</kbd> 运行</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm px-5" id="btn-embed-run">生成向量</button>
+            </div>
+          </section>
+
+          <!-- 结果区 -->
+          <section id="embed-result" class="space-y-4" hidden>
+            <div class="card card-border bg-base-100 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2" id="embed-summary-meta"></div>
+              <button type="button" class="btn btn-xs btn-outline gap-1" id="btn-embed-copy-json">复制完整 JSON</button>
+            </div>
+
+            <div class="card card-border bg-base-100 p-4 space-y-3" id="embed-sim-card" hidden>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="font-display text-sm font-semibold">余弦相似度对比</h2>
+                <div class="flex items-center gap-2">
+                  <label for="embed-sim-base" class="text-xs text-base-content/60">基准文本</label>
+                  <select id="embed-sim-base" class="select select-xs w-52"></select>
+                </div>
+              </div>
+              <div id="embed-sim-list" class="space-y-2.5"></div>
+            </div>
+
+            <div id="embed-vectors" class="space-y-2.5"></div>
+          </section>
+        </div><!-- /view-embeddings -->
+
+        <!-- ============ 6. 文档重排视图 ============ -->
+        <div id="view-rerank" class="space-y-4" hidden>
+          <section class="card card-border bg-base-100 shadow-xs overflow-hidden">
+            <div class="p-4 sm:p-5 space-y-4">
+              <!-- 模型选择 -->
+              <fieldset class="fieldset py-0">
+                <legend class="fieldset-legend text-xs py-1">模型 ID（兼容 <code>/v1/rerank</code>、<code>/v2/rerank</code> 与 <code>@ai-sdk/gateway</code>）</legend>
+                <input type="text" id="rerank-model" list="rerank-model-list" value="cohere/rerank-v5-pro" placeholder="例如 cohere/rerank-v5-pro" class="input input-sm w-full font-mono text-xs" />
+                <datalist id="rerank-model-list"></datalist>
+                <div class="flex flex-wrap gap-1.5 mt-2" id="rerank-chips">
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono rerank-chip" data-model="cohere/rerank-v5-pro">cohere/rerank-v5-pro</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono rerank-chip" data-model="cohere/rerank-v5-fast">cohere/rerank-v5-fast</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono rerank-chip" data-model="cohere/rerank-v4-pro">cohere/rerank-v4-pro</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono rerank-chip" data-model="cohere/rerank-v3.5">cohere/rerank-v3.5</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono rerank-chip" data-model="voyage/rerank-3">voyage/rerank-3</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono rerank-chip" data-model="voyage/rerank-3-lite">voyage/rerank-3-lite</button>
+                </div>
+              </fieldset>
+
+              <!-- Query -->
+              <fieldset class="fieldset py-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <legend class="fieldset-legend text-xs py-0">查询文本（query）</legend>
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" id="btn-rerank-sample-text" class="btn btn-ghost btn-xs text-primary">纯文本示例</button>
+                    <button type="button" id="btn-rerank-sample-json" class="btn btn-ghost btn-xs text-primary">JSON 对象示例</button>
+                    <button type="button" id="btn-rerank-clear" class="btn btn-ghost btn-xs text-base-content/55">清空</button>
+                  </div>
+                </div>
+                <input type="text" id="rerank-query" placeholder="例如：法国的首都是哪里？" class="input input-sm w-full" />
+              </fieldset>
+
+              <!-- Documents -->
+              <fieldset class="fieldset py-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <legend class="fieldset-legend text-xs py-0">候选文档（documents）</legend>
+                  <span id="rerank-doc-badge" class="badge badge-xs badge-ghost tabular-nums">0 条文档</span>
+                </div>
+                <textarea id="rerank-docs" rows="6" class="textarea w-full text-sm leading-relaxed" placeholder="内华达州的首府是卡森城。&#10;法国的首都是巴黎，以艺术与美食闻名。&#10;德国的首都是柏林。&#10;巴黎圣母院位于塞纳河畔的西岱岛上。"></textarea>
+                <p class="text-[11px] text-base-content/55 mt-1">每行一条纯文本文档；若输入以 <code>[</code> 开头的 JSON 数组（支持对象文档），会自动解析并切换至 <code>/v1/rerank</code>。</p>
+              </fieldset>
+
+              <!-- 参数栅格 -->
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <fieldset class="fieldset py-0">
+                  <legend class="fieldset-legend text-xs py-1">返回条数（top_n）</legend>
+                  <input type="number" id="rerank-top-n" min="1" placeholder="默认返回全部" class="input input-sm w-full tabular-nums" />
+                </fieldset>
+                <fieldset class="fieldset py-0">
+                  <legend class="fieldset-legend text-xs py-1">单文档最大 Token（max_tokens_per_doc）</legend>
+                  <input type="number" id="rerank-max-tokens" min="1" placeholder="默认模型上限" class="input input-sm w-full tabular-nums" />
+                </fieldset>
+                <fieldset class="fieldset py-0">
+                  <legend class="fieldset-legend text-xs py-1">接口协议</legend>
+                  <select id="rerank-api-version" class="select select-sm w-full">
+                    <option value="v2" selected>POST /v2/rerank（Cohere v2）</option>
+                    <option value="v1">POST /v1/rerank（Cohere v1 · 对象/原文）</option>
+                  </select>
+                </fieldset>
+              </div>
+
+              <!-- v1 附加项 -->
+              <div id="rerank-v1-opts" class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end p-3 rounded-box bg-base-200/50 border border-base-300" hidden>
+                <fieldset class="fieldset py-0 md:col-span-7">
+                  <legend class="fieldset-legend text-xs py-1">rank_fields（逗号分隔，仅对象文档生效）</legend>
+                  <input type="text" id="rerank-rank-fields" placeholder="例如 title, text" class="input input-sm w-full font-mono text-xs" />
+                </fieldset>
+                <div class="md:col-span-5 flex items-center h-8">
+                  <label class="inline-flex items-center gap-2 text-xs text-base-content/80 cursor-pointer">
+                    <input type="checkbox" id="rerank-return-docs" class="checkbox checkbox-xs checkbox-primary" checked />
+                    <span>return_documents（上游返回原文）</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="px-4 sm:px-5 py-3 border-t border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-3">
+                <span id="rerank-form-error" class="text-xs text-error font-medium" hidden></span>
+                <span class="text-xs text-base-content/50 hidden sm:inline">快捷键 <kbd class="kbd kbd-xs">Ctrl</kbd> + <kbd class="kbd kbd-xs">Enter</kbd> 重排</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm px-5" id="btn-rerank-run">开始重排</button>
+            </div>
+          </section>
+
+          <section id="rerank-result" class="space-y-3" hidden>
+            <div class="card card-border bg-base-100 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2" id="rerank-summary-meta"></div>
+              <button type="button" class="btn btn-xs btn-outline" id="btn-rerank-copy-json">复制完整 JSON</button>
+            </div>
+            <div id="rerank-list" class="space-y-2.5"></div>
+          </section>
+        </div><!-- /view-rerank -->
+
+        <!-- ============ 7. 运行日志视图 ============ -->
+        <div id="view-logs" class="space-y-4" hidden>
+          <section class="card card-border bg-base-100 shadow-xs p-3.5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="inline-flex items-center gap-2 text-xs font-medium cursor-pointer select-none">
+                  <span>Debug 模式</span>
+                  <input type="checkbox" id="debug-toggle" class="toggle toggle-primary toggle-sm" />
+                </label>
+                <div class="h-4 w-px bg-base-300 hidden sm:block"></div>
+                <select id="log-level" aria-label="日志级别过滤" class="select select-sm w-28">
+                  <option value="all">全部级别</option>
+                  <option value="debug">Debug+</option>
+                  <option value="info">Info+</option>
+                  <option value="warn">Warn+</option>
+                  <option value="error">仅 Error</option>
+                </select>
+                <label class="input input-sm w-48 sm:w-56">
+                  <svg class="w-3.5 h-3.5 opacity-50 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                  <input type="text" id="log-search" placeholder="过滤模块或关键词…" class="grow text-xs" />
+                </label>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="log-status" class="badge badge-sm badge-soft badge-neutral gap-1.5">
+                  <span class="status status-neutral"></span>未连接
+                </span>
+                <label class="inline-flex items-center gap-1.5 text-xs text-base-content/75 cursor-pointer px-1 select-none">
+                  <input type="checkbox" id="log-autoscroll" class="checkbox checkbox-xs checkbox-primary" checked />
+                  <span>自动滚动</span>
+                </label>
+                <button type="button" class="btn btn-sm btn-ghost border border-base-300" id="btn-log-pause">暂停</button>
+                <button type="button" class="btn btn-sm btn-ghost border border-base-300" id="btn-log-copy">复制日志</button>
+                <button type="button" class="btn btn-sm btn-ghost text-error" id="btn-log-clear">清屏</button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-base-200 text-xs">
+              <div id="log-level-pills" class="flex flex-wrap items-center gap-1.5 text-base-content/65">
+                <span>总计 <strong id="log-count-total" class="tabular-nums text-base-content">0</strong></span>
+                <span class="opacity-30">·</span>
+                <span class="badge badge-xs badge-ghost tabular-nums">DEBUG <span id="log-count-debug" class="ml-1">0</span></span>
+                <span class="badge badge-xs badge-soft badge-success tabular-nums">INFO <span id="log-count-info" class="ml-1">0</span></span>
+                <span class="badge badge-xs badge-soft badge-warning tabular-nums">WARN <span id="log-count-warn" class="ml-1">0</span></span>
+                <span class="badge badge-xs badge-soft badge-error tabular-nums">ERROR <span id="log-count-error" class="ml-1">0</span></span>
+              </div>
+              <span class="text-[11px] text-base-content/50">SSE 实时流 · 最多保留最近 1200 条</span>
+            </div>
+          </section>
+
+          <section class="card bg-neutral text-neutral-content border border-base-300 shadow-sm overflow-hidden">
+            <div class="px-4 py-2 bg-black/20 border-b border-white/10 flex items-center justify-between text-[11px] text-neutral-content/60 font-mono">
+              <span>gateway · live stream</span>
+              <span id="log-visible-hint" class="tabular-nums">显示 0 条</span>
+            </div>
+            <div id="log-console" class="log-console-scroll h-[62vh] min-h-[360px] overflow-y-auto p-4 font-mono text-xs leading-relaxed space-y-0.5"></div>
+          </section>
+        </div><!-- /view-logs -->
+
+      </main>
+    </div>
+
+    <!-- ============ 左侧边栏 ============ -->
+    <div class="drawer-side z-30">
+      <label for="app-drawer" aria-label="关闭菜单" class="drawer-overlay"></label>
+      <aside class="w-60 bg-base-100 border-r border-base-300 min-h-full flex flex-col">
+        <!-- 品牌区 -->
+        <div class="h-16 px-4 border-b border-base-300 flex items-center gap-3 shrink-0">
+          <div class="w-9 h-9 rounded-xl bg-primary text-primary-content grid place-items-center shrink-0 shadow-xs">
+            <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9" />
+            </svg>
           </div>
-
-          <div class="card embed-sim-card" id="embed-sim-card" hidden>
-            <h2 class="params-title" style="font-size:17px; margin-bottom:10px;">余弦相似度（对比第 1 条）</h2>
-            <div id="embed-sim-list" class="embed-sim-list"></div>
+          <div class="min-w-0">
+            <div class="font-display text-base font-semibold leading-tight truncate">Gateway Manager</div>
+            <div class="text-[11px] text-base-content/55 truncate">Vercel AI Gateway</div>
           </div>
+        </div>
 
-          <div id="embed-vectors" class="embed-vectors"></div>
-        </section>
-      </div><!-- /view-embeddings -->
+        <!-- 导航菜单 -->
+        <nav class="flex-1 overflow-y-auto thin-scroll px-3 py-3" aria-label="主导航">
+          <ul class="menu menu-sm w-full p-0 gap-0.5">
+            <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/45 px-2.5 pt-1 pb-1">网关管理</li>
+            <li>
+              <button type="button" class="nav-item menu-active justify-between" data-view="keys">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5" /><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" /></svg>
+                  Key 管理
+                </span>
+                <span id="nav-badge-keys" class="badge badge-xs badge-ghost tabular-nums">0</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item justify-between" data-view="pkeys">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /></svg>
+                  代理 Key
+                </span>
+                <span id="nav-badge-pkeys" class="badge badge-xs badge-ghost tabular-nums">—</span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item justify-between" data-view="params">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6" /><circle cx="9" cy="6" r="2" fill="var(--color-base-100)" /><line x1="4" y1="12" x2="20" y2="12" /><circle cx="15" cy="12" r="2" fill="var(--color-base-100)" /><line x1="4" y1="18" x2="20" y2="18" /><circle cx="10" cy="18" r="2" fill="var(--color-base-100)" /></svg>
+                  模型参数
+                </span>
+                <span class="flex items-center gap-1">
+                  <span id="nav-dirty-params" class="status status-warning" title="有未保存更改" hidden></span>
+                  <span id="nav-badge-params" class="badge badge-xs badge-ghost tabular-nums">0</span>
+                </span>
+              </button>
+            </li>
 
-      <!-- ============ 运行日志视图 ============ -->
-      <div id="view-logs" hidden>
-        <section class="card log-toolbar">
-          <div class="toolbar-left">
-            <label class="switch-inline">
-              <span>Debug 模式</span>
-              <label class="switch"><input type="checkbox" id="debug-toggle" /><span></span></label>
-            </label>
-            <span class="sep"></span>
-            <label>级别</label>
-            <select id="log-level">
-              <option value="all">全部</option>
-              <option value="debug">Debug+</option>
-              <option value="info">Info+</option>
-              <option value="warn">Warn+</option>
-              <option value="error">Error</option>
-            </select>
-            <label class="switch-inline">
-              <input type="checkbox" id="log-autoscroll" checked /> <span>自动滚动</span>
-            </label>
+            <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/45 px-2.5 pt-4 pb-1">调试工作台</li>
+            <li>
+              <button type="button" class="nav-item justify-between" data-view="images">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5" /><circle cx="8.5" cy="8.5" r="1.5" /><path d="m21 15-5-5L5 21" /></svg>
+                  图片生成
+                </span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item justify-between" data-view="embeddings">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="7" r="2.5" /><circle cx="12" cy="18" r="2.5" /><path d="M8.3 6.8 15.5 7M7.3 8.1l3.6 7.8M16.7 9.1l-3.6 6.8" /></svg>
+                  向量嵌入
+                </span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item justify-between" data-view="rerank">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h11M3 12h8M3 18h6" /><path d="m17 15 3 3 3-3M20 6v12" /></svg>
+                  文档重排
+                </span>
+              </button>
+            </li>
+
+            <li class="menu-title text-[11px] uppercase tracking-wider text-base-content/45 px-2.5 pt-4 pb-1">监控与诊断</li>
+            <li>
+              <button type="button" class="nav-item justify-between" data-view="logs">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" /></svg>
+                  运行日志
+                </span>
+                <span id="nav-log-dot" class="status status-neutral" title="日志流状态"></span>
+              </button>
+            </li>
+          </ul>
+        </nav>
+
+        <!-- 侧栏底部快捷卡片 -->
+        <div class="p-3 border-t border-base-300 bg-base-200/40 space-y-2">
+          <div class="text-[11px] text-base-content/55 flex items-center justify-between px-1">
+            <span>OpenAI 代理地址</span>
+            <span class="text-primary font-medium">点击复制</span>
           </div>
-          <div class="toolbar-right">
-            <span id="log-status" class="pill muted">未连接</span>
-            <button class="btn ghost" id="btn-log-clear">清屏</button>
-          </div>
-        </section>
-        <section class="card log-card">
-          <div id="log-console" class="log-console"></div>
-        </section>
-      </div><!-- /view-logs -->
-    </main>
-  </div>
-
-  <!-- 批量添加弹窗 -->
-  <div class="modal" id="modal-add" hidden>
-    <div class="modal-box">
-      <h2>批量添加 Key</h2>
-      <p class="hint">每行一个，或用逗号 / 空格分隔。重复的会自动跳过。</p>
-      <textarea id="add-text" rows="8" placeholder="vck_xxxxx&#10;vck_yyyyy&#10;vck_zzzzz"></textarea>
-      <label class="field">名称前缀（可选）<input type="text" id="add-prefix" placeholder="例如 team-a" /></label>
-      <div class="modal-actions">
-        <button class="btn ghost" data-close>取消</button>
-        <button class="btn primary" id="add-submit">添加</button>
-      </div>
+          <button type="button" class="btn btn-xs btn-ghost border border-base-300 bg-base-100 w-full justify-between font-mono text-[11px] copy-endpoint" data-endpoint-path="/v1">
+            <span id="sidebar-proxy-url" class="truncate">/v1</span>
+            <svg class="w-3.5 h-3.5 opacity-60 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+          </button>
+        </div>
+      </aside>
     </div>
   </div>
 
-  <!-- 添加代理 Key 弹窗 -->
-  <div class="modal" id="modal-pk-add" hidden>
-    <div class="modal-box">
-      <h2>添加代理 Key</h2>
-      <p class="hint">粘贴自定义 Key（每行一个，或逗号 / 空格分隔，重复自动跳过）；或填随机生成数量，由网关生成 <code>sk-gw-…</code> 格式的 Key。</p>
-      <textarea id="pk-add-text" rows="6" placeholder="sk-my-client-key&#10;sk-another-key"></textarea>
-      <label class="field">名称前缀（可选）<input type="text" id="pk-add-prefix" placeholder="例如 client-a" /></label>
-      <label class="field">随机生成数量（粘贴框为空时生效，最多 50）<input type="number" id="pk-add-generate" min="0" max="50" value="0" /></label>
-      <div class="modal-actions">
-        <button class="btn ghost" data-close>取消</button>
-        <button class="btn primary" id="pk-add-submit">添加</button>
+  <!-- ============ 弹窗区（原生 DaisyUI <dialog class="modal">） ============ -->
+
+  <!-- 1. 批量添加 Vercel Key -->
+  <dialog id="modal-add" class="modal">
+    <div class="modal-box max-w-lg space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-display text-lg font-semibold">批量添加 Key</h3>
+        <span id="add-parsed-badge" class="badge badge-sm badge-soft badge-primary tabular-nums">已识别 0 个</span>
+      </div>
+      <p class="text-xs text-base-content/65">每行一个，或用逗号 / 空格分隔。已存在的 Key 会自动跳过。</p>
+      <textarea id="add-text" rows="7" class="textarea w-full font-mono text-xs" placeholder="vck_xxxxx&#10;vck_yyyyy&#10;vck_zzzzz"></textarea>
+      <fieldset class="fieldset py-0">
+        <legend class="fieldset-legend text-xs py-1">名称前缀（可选）</legend>
+        <input type="text" id="add-prefix" placeholder="例如 team-a" class="input input-sm w-full" />
+      </fieldset>
+      <div class="modal-action mt-4">
+        <button type="button" class="btn btn-sm btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="add-submit">确认添加</button>
       </div>
     </div>
-  </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
 
-  <!-- 代理 Key 改名弹窗 -->
-  <div class="modal" id="modal-pk-rename" hidden>
-    <div class="modal-box">
-      <h2>重命名代理 Key</h2>
-      <p class="hint" id="pk-rename-masked"></p>
-      <label class="field">名称<input type="text" id="pk-rename-input" maxlength="50" placeholder="例如 client-a，留空为未命名" /></label>
-      <div class="modal-actions">
-        <button class="btn ghost" data-close>取消</button>
-        <button class="btn primary" id="pk-rename-submit">保存</button>
+  <!-- 2. 重命名 Vercel Key -->
+  <dialog id="modal-key-rename" class="modal">
+    <div class="modal-box max-w-md space-y-3">
+      <h3 class="font-display text-lg font-semibold">重命名 Key</h3>
+      <p class="text-xs font-mono text-base-content/60" id="key-rename-masked"></p>
+      <fieldset class="fieldset py-0">
+        <legend class="fieldset-legend text-xs py-1">名称</legend>
+        <input type="text" id="key-rename-input" maxlength="60" placeholder="例如 prod-key-01，留空为未命名" class="input input-sm w-full" />
+      </fieldset>
+      <div class="modal-action mt-4">
+        <button type="button" class="btn btn-sm btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="key-rename-submit">保存</button>
       </div>
     </div>
-  </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
 
-  <!-- 图片预览弹窗 -->
-  <div class="modal" id="modal-image" hidden>
-    <div class="modal-box image-preview-box">
-      <h2>图片预览</h2>
-      <p id="image-preview-meta" class="hint"></p>
-      <img id="image-preview-img" alt="生成图片预览" />
-      <div class="modal-actions">
-        <button class="btn ghost" data-close>关闭</button>
-        <a class="btn primary" id="image-preview-download" download>下载</a>
+  <!-- 3. 添加 / 生成代理 Key -->
+  <dialog id="modal-pk-add" class="modal">
+    <div class="modal-box max-w-lg space-y-3">
+      <h3 class="font-display text-lg font-semibold">添加代理 Key</h3>
+
+      <div role="tablist" class="tabs tabs-box tabs-sm w-full grid grid-cols-2" id="pk-add-mode-tabs">
+        <button type="button" role="tab" class="tab tab-active" data-pk-mode="generate">随机生成</button>
+        <button type="button" role="tab" class="tab" data-pk-mode="paste">手动粘贴</button>
+      </div>
+
+      <!-- 模式 A：随机生成 -->
+      <div id="pk-mode-generate" class="space-y-3">
+        <p class="text-xs text-base-content/65">由网关自动生成 <code>sk-gw-…</code> 格式的高熵代理 Key，创建后支持一键复制。</p>
+        <fieldset class="fieldset py-0">
+          <legend class="fieldset-legend text-xs py-1">生成数量（1–50）</legend>
+          <input type="number" id="pk-add-generate" min="1" max="50" value="1" class="input input-sm w-full tabular-nums" />
+        </fieldset>
+      </div>
+
+      <!-- 模式 B：手动粘贴 -->
+      <div id="pk-mode-paste" class="space-y-3" hidden>
+        <p class="text-xs text-base-content/65">每行一个，或逗号 / 空格分隔，重复的 Key 会自动跳过。</p>
+        <textarea id="pk-add-text" rows="5" class="textarea w-full font-mono text-xs" placeholder="sk-my-client-key&#10;sk-another-key"></textarea>
+      </div>
+
+      <fieldset class="fieldset py-0">
+        <legend class="fieldset-legend text-xs py-1">名称前缀（可选）</legend>
+        <input type="text" id="pk-add-prefix" placeholder="例如 client-a" class="input input-sm w-full" />
+      </fieldset>
+
+      <div class="modal-action mt-4">
+        <button type="button" class="btn btn-sm btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="pk-add-submit">创建</button>
       </div>
     </div>
-  </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
 
-  <!-- 令牌弹窗 -->
-  <div class="modal" id="modal-token" hidden>
-    <div class="modal-box">
-      <h2>管理令牌</h2>
-      <p class="hint">输入 <code>ADMIN_TOKEN</code> 用于访问管理接口，保存在浏览器本地。</p>
-      <input type="password" id="token-input" placeholder="ADMIN_TOKEN" />
-      <div class="modal-actions">
-        <button class="btn ghost" data-close>取消</button>
-        <button class="btn primary" id="token-submit">保存</button>
+  <!-- 4. 重命名代理 Key -->
+  <dialog id="modal-pk-rename" class="modal">
+    <div class="modal-box max-w-md space-y-3">
+      <h3 class="font-display text-lg font-semibold">重命名代理 Key</h3>
+      <p class="text-xs font-mono text-base-content/60" id="pk-rename-masked"></p>
+      <fieldset class="fieldset py-0">
+        <legend class="fieldset-legend text-xs py-1">名称</legend>
+        <input type="text" id="pk-rename-input" maxlength="50" placeholder="例如 client-a，留空为未命名" class="input input-sm w-full" />
+      </fieldset>
+      <div class="modal-action mt-4">
+        <button type="button" class="btn btn-sm btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="pk-rename-submit">保存</button>
       </div>
     </div>
-  </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
 
-  <div id="toast" class="toast" hidden></div>
-  <script src="/app.js?v=20261210-embeddings"></script>
+  <!-- 5. 展示完整 Key（生成后快捷复制或非 HTTPS 兜底） -->
+  <dialog id="modal-pk-reveal" class="modal">
+    <div class="modal-box max-w-lg space-y-3">
+      <h3 class="font-display text-lg font-semibold" id="pk-reveal-title">代理 Key 已就绪</h3>
+      <p class="text-xs text-base-content/65" id="pk-reveal-desc">请复制保存以下代理 Key 并配置给客户端使用。</p>
+      <div id="pk-reveal-list" class="space-y-2 max-h-64 overflow-y-auto thin-scroll"></div>
+      <div class="modal-action mt-4">
+        <button type="button" class="btn btn-sm btn-outline" id="pk-reveal-copy-all">复制全部</button>
+        <button type="button" class="btn btn-sm btn-primary" data-close>完成</button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
+  <!-- 6. 图片预览灯箱 -->
+  <dialog id="modal-image" class="modal">
+    <div class="modal-box max-w-4xl space-y-3 p-5">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h3 class="font-display text-lg font-semibold">图片预览</h3>
+          <p id="image-preview-meta" class="text-xs text-base-content/60 mt-0.5"></p>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost btn-square" data-close aria-label="关闭">✕</button>
+      </div>
+
+      <div class="bg-base-200 border border-base-300 rounded-box overflow-hidden grid place-items-center">
+        <img id="image-preview-img" alt="生成图片预览" class="max-h-[62vh] w-auto object-contain" />
+      </div>
+
+      <div class="p-3 rounded-box bg-base-200/60 border border-base-300 flex items-start justify-between gap-3">
+        <p id="image-preview-prompt" class="text-xs text-base-content/80 leading-relaxed break-words flex-1"></p>
+        <button type="button" class="btn btn-xs btn-ghost shrink-0" id="image-preview-copy-prompt">复制提示词</button>
+      </div>
+
+      <div class="modal-action mt-2">
+        <button type="button" class="btn btn-sm btn-ghost" id="image-preview-reuse">复用参数</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-close>关闭</button>
+        <a class="btn btn-sm btn-primary" id="image-preview-download" download>下载图片</a>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
+  <!-- 7. 接入端点与 SDK 示例弹窗 -->
+  <dialog id="modal-endpoints" class="modal">
+    <div class="modal-box max-w-2xl space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <h3 class="font-display text-lg font-semibold">API 接入端点</h3>
+        <button type="button" class="btn btn-sm btn-ghost btn-square" data-close aria-label="关闭">✕</button>
+      </div>
+
+      <div class="space-y-2" id="endpoints-list">
+        <div class="flex items-center justify-between gap-3 p-2.5 rounded-box bg-base-200/60 border border-base-300">
+          <div class="min-w-0">
+            <div class="text-xs font-medium">OpenAI / Responses / Embeddings</div>
+            <div class="font-mono text-xs text-base-content/70 truncate" data-ep-display="/v1"></div>
+          </div>
+          <button type="button" class="btn btn-xs btn-outline copy-endpoint shrink-0" data-endpoint-path="/v1">复制</button>
+        </div>
+        <div class="flex items-center justify-between gap-3 p-2.5 rounded-box bg-base-200/60 border border-base-300">
+          <div class="min-w-0">
+            <div class="text-xs font-medium">Anthropic Messages Base URL</div>
+            <div class="font-mono text-xs text-base-content/70 truncate" data-ep-display=""></div>
+          </div>
+          <button type="button" class="btn btn-xs btn-outline copy-endpoint shrink-0" data-endpoint-path="">复制</button>
+        </div>
+        <div class="flex items-center justify-between gap-3 p-2.5 rounded-box bg-base-200/60 border border-base-300">
+          <div class="min-w-0">
+            <div class="text-xs font-medium">Cohere Rerank (v2 / v1)</div>
+            <div class="font-mono text-xs text-base-content/70 truncate" data-ep-display="/v2/rerank"></div>
+          </div>
+          <button type="button" class="btn btn-xs btn-outline copy-endpoint shrink-0" data-endpoint-path="/v2/rerank">复制</button>
+        </div>
+        <div class="flex items-center justify-between gap-3 p-2.5 rounded-box bg-base-200/60 border border-base-300">
+          <div class="min-w-0">
+            <div class="text-xs font-medium">Vercel AI SDK (@ai-sdk/gateway)</div>
+            <div class="font-mono text-xs text-base-content/70 truncate" data-ep-display="/v4/ai"></div>
+          </div>
+          <button type="button" class="btn btn-xs btn-outline copy-endpoint shrink-0" data-endpoint-path="/v4/ai">复制</button>
+        </div>
+      </div>
+
+      <div class="space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-semibold text-base-content/75">快速调用示例（OpenAI Python SDK）</span>
+          <button type="button" class="btn btn-xs btn-ghost" id="btn-copy-snippet">复制代码</button>
+        </div>
+        <pre id="endpoint-snippet" class="bg-neutral text-neutral-content rounded-box p-3.5 text-xs font-mono overflow-x-auto leading-relaxed"></pre>
+      </div>
+
+      <div class="modal-action mt-2">
+        <button type="button" class="btn btn-sm btn-primary" data-close>关闭</button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
+  <!-- 8. 管理令牌弹窗 -->
+  <dialog id="modal-token" class="modal">
+    <div class="modal-box max-w-md space-y-3">
+      <h3 class="font-display text-lg font-semibold">管理令牌</h3>
+      <p class="text-xs text-base-content/65">输入环境变量中的 <code>ADMIN_TOKEN</code> 用于访问管理接口，仅保存在当前浏览器本地。</p>
+      <label class="input input-sm w-full">
+        <input type="password" id="token-input" placeholder="输入 ADMIN_TOKEN" class="grow font-mono text-xs" />
+        <button type="button" id="btn-token-eye" class="btn btn-ghost btn-xs px-1.5 text-base-content/60">显示</button>
+      </label>
+      <div class="modal-action mt-4">
+        <button type="button" class="btn btn-sm btn-ghost" data-close>取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="token-submit">保存令牌</button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+  </dialog>
+
+  <!-- 9. 统一确认弹窗（替代浏览器原生 confirm） -->
+  <dialog id="modal-confirm" class="modal">
+    <div class="modal-box max-w-md space-y-3">
+      <div class="flex items-start gap-3">
+        <div id="confirm-icon-wrap" class="w-9 h-9 rounded-xl grid place-items-center shrink-0 bg-warning/15 text-warning">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></svg>
+        </div>
+        <div class="min-w-0 space-y-1">
+          <h3 class="font-display text-base font-semibold" id="confirm-title">确认操作</h3>
+          <p class="text-xs text-base-content/75 leading-relaxed" id="confirm-message"></p>
+        </div>
+      </div>
+      <div class="modal-action mt-4">
+        <button type="button" class="btn btn-sm btn-ghost" id="confirm-cancel">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="confirm-ok">确认</button>
+      </div>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button id="confirm-backdrop-btn">close</button></form>
+  </dialog>
+
+  <!-- 堆叠式 Toast 容器 -->
+  <div id="toast-stack" class="toast toast-end toast-bottom z-[1000] gap-2 pointer-events-none"></div>
+
+  <script src="/app.js?v=20261215-daisyui"></script>
 </body>
 </html>
