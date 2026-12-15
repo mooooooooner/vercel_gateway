@@ -7,6 +7,12 @@ import { extractUsage, createSseUsageScanner } from './usage.js';
 import { forward, forwardWithFailover } from './gateway.js';
 import { SEARCH_PROVIDERS, rewriteSearchAliasBody, buildSearchRequestBody } from './search.js';
 import { BUILTIN_EMBEDDING_MODELS, normalizeEmbeddingBody } from './embeddings.js';
+import {
+  BUILTIN_RERANK_MODELS,
+  RERANK_V1_ONLY_KEYS,
+  normalizeRerankBody,
+  adaptRerankDefaultsForAiSdk,
+} from './rerank.js';
 import { log } from './logger.js';
 
 // 客户端代理鉴权：Authorization: Bearer 或 x-api-key。
@@ -15,7 +21,7 @@ import { log } from './logger.js';
 function proxyAuth(req, res, next) {
   if (proxyKeyStore.count() === 0) return next();
   const auth = req.get('authorization') || '';
-  const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+  const bearer = /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '').trim() : '';
   const token = bearer || req.get('x-api-key') || '';
   if (token) {
     const pk = proxyKeyStore.verify(token);
@@ -42,13 +48,17 @@ function pickForwardHeaders(req) {
   return extra;
 }
 
-function mergeModelParams(clientBody, modelOverride = '') {
+function mergeModelParams(clientBody, modelOverride = '', { omitKeys, adaptDefaults } = {}) {
   const model = modelOverride || clientBody?.model;
   if (!model) return clientBody || {};
-  const defaults = store.getSettings().modelParams?.[model];
+  const rawDefaults = store.getSettings().modelParams?.[model];
+  if (!rawDefaults || typeof rawDefaults !== 'object') return clientBody || {};
+  const defaults = typeof adaptDefaults === 'function' ? adaptDefaults(rawDefaults, model) : rawDefaults;
   if (!defaults || typeof defaults !== 'object') return clientBody || {};
+  const omit = Array.isArray(omitKeys) && omitKeys.length ? new Set(omitKeys) : null;
   const out = { ...clientBody };
   for (const [key, value] of Object.entries(defaults)) {
+    if (omit?.has(key)) continue;
     if (!(key in clientBody)) out[key] = value;
   }
   return out;
@@ -75,6 +85,7 @@ const EXTRA_MODELS = [
     type: 'search',
   })),
   ...BUILTIN_EMBEDDING_MODELS,
+  ...BUILTIN_RERANK_MODELS,
 ];
 
 // 仅保留已配置且启用的模型，并尽量用上游元数据补全字段；
@@ -98,7 +109,12 @@ async function handleForward(req, res, pathName, mergeDefaults, track = false, b
   // bodyOverride：由 /v1/search 或搜索别名改写生成的请求体，替代客户端原始 body
   const clientBody = bodyOverride ?? req.body ?? {};
   const modelOverride = opts.modelOverride || '';
-  let body = mergeDefaults ? mergeModelParams(clientBody, modelOverride) : clientBody;
+  let body = mergeDefaults
+    ? mergeModelParams(clientBody, modelOverride, {
+        omitKeys: opts.omitDefaultKeys,
+        adaptDefaults: opts.adaptDefaults,
+      })
+    : clientBody;
   if (typeof opts.transformBody === 'function') {
     body = opts.transformBody(body);
   }
@@ -174,7 +190,7 @@ export function createProxyRouter() {
   const router = express.Router();
   router.use(proxyAuth);
 
-  // 聊天与嵌入接口开启按代理 Key 的用量统计；images / count_tokens 不统计。
+  // 聊天、嵌入与重排接口开启按代理 Key 的用量统计；images / count_tokens 不统计。
   // model 为搜索别名（perplexity/search 等）时改写为「底层模型 + 搜索 server tool」再转发。
   router.post('/chat/completions', (req, res) => {
     const rewritten = rewriteSearchAliasBody(req.body || {});
@@ -190,6 +206,11 @@ export function createProxyRouter() {
   router.post('/completions', (req, res) => handleForward(req, res, '/completions', true, true));
   router.post('/embeddings', (req, res) =>
     handleForward(req, res, '/embeddings', true, true, null, { transformBody: normalizeEmbeddingBody })
+  );
+  router.post('/rerank', (req, res) =>
+    handleForward(req, res, '/rerank', true, true, normalizeRerankBody(req.body || {}), {
+      transformBody: normalizeRerankBody,
+    })
   );
   router.post('/messages', (req, res) => handleForward(req, res, '/messages', true, true));
   router.post('/messages/count_tokens', (req, res) => handleForward(req, res, '/messages/count_tokens', true));
@@ -235,8 +256,29 @@ export function createProxyRouter() {
 }
 
 /**
+ * Cohere v2 兼容代理（POST /v2/rerank）：
+ * 适配 Cohere v2 SDK（base_url / environment 指向网关根地址）与 Vercel AI Gateway /v2/rerank。
+ */
+export function createV2ProxyRouter() {
+  const router = express.Router();
+  router.use(proxyAuth);
+  const gatewayOrigin = config.gatewayBaseUrl.replace(/\/v\d+$/, '');
+  const baseUrl = `${gatewayOrigin}/v2`;
+
+  router.post('/rerank', (req, res) =>
+    handleForward(req, res, '/rerank', true, true, normalizeRerankBody(req.body || {}), {
+      baseUrl,
+      omitDefaultKeys: RERANK_V1_ONLY_KEYS,
+      transformBody: normalizeRerankBody,
+    })
+  );
+
+  return router;
+}
+
+/**
  * Vercel AI SDK (@ai-sdk/gateway) 原生协议代理：
- * 支持 baseURL 指向 /v1/ai、/v3/ai 或 /v4/ai，覆盖 /embedding-model 与 /language-model。
+ * 支持 baseURL 指向 /v1/ai、/v2/ai、/v3/ai 或 /v4/ai，覆盖 /embedding-model、/reranking-model 与 /language-model。
  */
 export function createAiSdkRouter(version = 'v4') {
   const router = express.Router();
@@ -248,6 +290,13 @@ export function createAiSdkRouter(version = 'v4') {
     handleForward(req, res, '/embedding-model', true, true, null, {
       baseUrl,
       modelOverride: req.get('ai-model-id') || '',
+    })
+  );
+  router.post('/reranking-model', (req, res) =>
+    handleForward(req, res, '/reranking-model', true, true, null, {
+      baseUrl,
+      modelOverride: req.get('ai-model-id') || '',
+      adaptDefaults: adaptRerankDefaultsForAiSdk,
     })
   );
   router.post('/language-model', (req, res) =>
