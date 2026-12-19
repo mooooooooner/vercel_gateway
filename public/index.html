@@ -15,7 +15,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/style.css?v=20261215-daisyui" />
+  <link rel="stylesheet" href="/style.css?v=20261219-transcribe" />
 </head>
 <body class="bg-base-200 text-base-content min-h-screen antialiased">
   <div class="drawer lg:drawer-open min-h-screen">
@@ -233,6 +233,11 @@
               <code id="rerank-url">/v2/rerank</code>
             </button>
             <span class="opacity-30">·</span>
+            <button type="button" class="inline-flex items-center gap-1.5 hover:text-base-content transition-colors cursor-pointer copy-endpoint" data-endpoint-path="/v1/audio/transcriptions" title="点击复制">
+              <span>Audio:</span>
+              <code id="transcribe-url">/v1/audio/transcriptions</code>
+            </button>
+            <span class="opacity-30">·</span>
             <button type="button" class="inline-flex items-center gap-1.5 hover:text-base-content transition-colors cursor-pointer copy-endpoint" data-endpoint-path="/v4/ai" title="点击复制">
               <span>AI SDK:</span>
               <code id="aisdk-url">/v4/ai</code>
@@ -329,7 +334,7 @@
 
           <div class="alert alert-soft text-xs py-2.5 px-4 border border-base-300 bg-base-100/70">
             <svg class="w-4 h-4 opacity-60 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4M12 8h.01" /></svg>
-            <span>客户端调用 <code>/v1</code> / <code>/v2</code> 时携带 <code>Authorization: Bearer &lt;代理 Key&gt;</code>。用量统计覆盖 chat、completions、messages、responses、embeddings、rerank、search（不含图片生成）；缓存命中率 = <code>cached_tokens / prompt_tokens</code>。</span>
+            <span>客户端调用 <code>/v1</code> / <code>/v2</code> 时携带 <code>Authorization: Bearer &lt;代理 Key&gt;</code>。用量统计覆盖 chat、completions、messages、responses、embeddings、rerank、audio/transcriptions、search（不含图片生成）；缓存命中率 = <code>cached_tokens / prompt_tokens</code>。</span>
           </div>
         </div><!-- /view-pkeys -->
 
@@ -410,7 +415,7 @@
                 <input type="text" id="params-search" placeholder="筛选模型 ID 或字段名…" class="grow text-xs" />
                 <button type="button" id="params-search-clear" class="btn btn-ghost btn-xs btn-circle hidden" aria-label="清空">×</button>
               </label>
-              <span class="text-xs text-base-content/50">提示：支持为 Chat、Embedding、Rerank 任意模型配置预设字段</span>
+              <span class="text-xs text-base-content/50">提示：支持为 Chat、Embedding、Rerank、Transcription 任意模型配置预设字段</span>
             </div>
           </section>
 
@@ -735,7 +740,137 @@
           </section>
         </div><!-- /view-rerank -->
 
-        <!-- ============ 7. 运行日志视图 ============ -->
+        <!-- ============ 7. 语音转写视图 ============ -->
+        <div id="view-transcription" class="space-y-4" hidden>
+          <section class="card card-border bg-base-100 shadow-xs overflow-hidden">
+            <div class="p-4 sm:p-5 space-y-4">
+              <!-- 模型选择 -->
+              <fieldset class="fieldset py-0">
+                <legend class="fieldset-legend text-xs py-1">模型 ID（兼容 OpenAI <code>/v1/audio/transcriptions</code> 与 <code>@ai-sdk/gateway</code> <code>/v4/ai/transcription-model</code>）</legend>
+                <input type="text" id="transcribe-model" list="transcribe-model-list" value="google/gemini-transcribe-1" placeholder="例如 google/gemini-transcribe-1" class="input input-sm w-full font-mono text-xs" />
+                <datalist id="transcribe-model-list"></datalist>
+                <div class="flex flex-wrap gap-1.5 mt-2" id="transcribe-chips">
+                  <button type="button" class="btn btn-xs btn-primary font-mono transcribe-chip" data-model="google/gemini-transcribe-1">google/gemini-transcribe-1</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono transcribe-chip" data-model="google/gemini-3.5-transcribe">google/gemini-3.5-transcribe</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono transcribe-chip" data-model="openai/gpt-transcribe">openai/gpt-transcribe</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono transcribe-chip" data-model="openai/whisper-1">openai/whisper-1</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono transcribe-chip" data-model="elevenlabs/scribe-v2">elevenlabs/scribe-v2</button>
+                  <button type="button" class="btn btn-xs btn-ghost border border-base-300 font-mono transcribe-chip" data-model="microsoft/mai-transcribe-2.5">microsoft/mai-transcribe-2.5</button>
+                </div>
+              </fieldset>
+
+              <!-- 音频上传区 -->
+              <fieldset class="fieldset py-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <legend class="fieldset-legend text-xs py-0">音频文件</legend>
+                  <button type="button" class="btn btn-ghost btn-xs text-error" id="btn-transcribe-clear-file" hidden>移除音频</button>
+                </div>
+                <input type="file" id="transcribe-file" accept="audio/*,.mp3,.wav,.m4a,.mp4,.ogg,.opus,.flac,.webm,.aac,.amr,.aiff,.wma" class="hidden" />
+                <div id="transcribe-dropzone" role="button" tabindex="0" class="min-h-[120px] border-2 border-dashed border-base-300 rounded-box p-4 flex flex-col items-center justify-center text-center gap-1.5 bg-base-200/35 hover:border-primary/60 hover:bg-base-200/60 transition-colors cursor-pointer">
+                  <div class="w-9 h-9 rounded-xl bg-base-100 border border-base-300 grid place-items-center text-base-content/55">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg>
+                  </div>
+                  <div class="text-xs font-medium text-base-content/80">点击选择或拖拽音频文件到此处</div>
+                  <div class="text-[11px] text-base-content/50">支持 MP3 / WAV / M4A / FLAC / OGG / WebM / AAC 等格式 · 单个文件 ≤ 70MB</div>
+                </div>
+                <div id="transcribe-file-info" class="mt-2.5 p-3 rounded-box bg-base-200/50 border border-base-300 space-y-2" hidden>
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <span class="badge badge-xs badge-soft badge-primary shrink-0" id="transcribe-file-mime">audio/mpeg</span>
+                      <span class="font-medium truncate" id="transcribe-file-name"></span>
+                    </div>
+                    <span class="text-base-content/55 tabular-nums shrink-0" id="transcribe-file-size"></span>
+                  </div>
+                  <audio id="transcribe-audio-player" controls class="w-full h-9"></audio>
+                </div>
+              </fieldset>
+
+              <!-- 转写选项栅格 -->
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <fieldset class="fieldset py-0">
+                  <div class="flex items-center justify-between py-1">
+                    <legend class="fieldset-legend text-xs py-0">转写模式（mode）</legend>
+                    <span id="transcribe-google-hint" class="badge badge-xs badge-soft badge-primary">google/* 生效</span>
+                  </div>
+                  <select id="transcribe-mode" class="select select-sm w-full">
+                    <option value="">默认（模型原生）</option>
+                    <option value="VERBATIM">VERBATIM（逐字原声 · 支持时间戳/分离）</option>
+                    <option value="SMART">SMART（智能清洗 · 去语气词/格式化）</option>
+                  </select>
+                </fieldset>
+                <fieldset class="fieldset py-0">
+                  <legend class="fieldset-legend text-xs py-1">语言提示（languageCodes）</legend>
+                  <input type="text" id="transcribe-langs" placeholder="留空自动识别，如 zh-CN, en-US" class="input input-sm w-full font-mono text-xs" />
+                </fieldset>
+                <fieldset class="fieldset py-0">
+                  <legend class="fieldset-legend text-xs py-1">时间戳与说话人</legend>
+                  <div class="flex flex-wrap items-center gap-4 min-h-8">
+                    <label class="inline-flex items-center gap-1.5 text-xs text-base-content/80 cursor-pointer select-none">
+                      <input type="checkbox" id="transcribe-word-ts" class="checkbox checkbox-xs checkbox-primary" />
+                      <span>词级时间戳</span>
+                    </label>
+                    <label class="inline-flex items-center gap-1.5 text-xs text-base-content/80 cursor-pointer select-none">
+                      <input type="checkbox" id="transcribe-diarization" class="checkbox checkbox-xs checkbox-primary" />
+                      <span>说话人分离</span>
+                    </label>
+                  </div>
+                  <p id="transcribe-mode-note" class="text-[11px] text-warning mt-1" hidden>SMART 模式不支持词级时间戳与说话人分离，已自动停用。</p>
+                </fieldset>
+              </div>
+
+              <!-- 自定义词表 -->
+              <fieldset class="fieldset py-0">
+                <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <legend class="fieldset-legend text-xs py-0">自定义词表（customVocabulary，可选）</legend>
+                  <span id="transcribe-vocab-count" class="badge badge-xs badge-ghost tabular-nums">0 / 1000 词</span>
+                </div>
+                <textarea id="transcribe-vocab" rows="2" class="textarea w-full font-mono text-xs leading-relaxed" placeholder="每行或逗号分隔，用于提升专业术语、产品名与缩写准确率（Gemini Transcribe 1 支持最多 1,000 个词条）"></textarea>
+              </fieldset>
+            </div>
+
+            <div class="px-4 sm:px-5 py-3 border-t border-base-300 bg-base-200/40 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <span id="transcribe-form-error" class="text-xs text-error font-medium" hidden></span>
+                <span class="text-xs text-base-content/50 hidden sm:inline">快捷键 <kbd class="kbd kbd-xs">Ctrl</kbd> + <kbd class="kbd kbd-xs">Enter</kbd> 转写</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm px-5" id="btn-transcribe-run">开始转写</button>
+            </div>
+          </section>
+
+          <!-- 转写结果 -->
+          <section id="transcribe-result" class="space-y-3" hidden>
+            <div class="card card-border bg-base-100 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div class="flex flex-wrap items-center gap-2" id="transcribe-summary-meta"></div>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button type="button" class="btn btn-xs btn-outline" id="btn-transcribe-copy-text">复制文本</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" id="btn-transcribe-dl-txt">TXT</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" id="btn-transcribe-dl-srt">SRT</button>
+                <button type="button" class="btn btn-xs btn-ghost border border-base-300" id="btn-transcribe-dl-vtt">VTT</button>
+                <button type="button" class="btn btn-xs btn-outline" id="btn-transcribe-copy-json">复制 JSON</button>
+              </div>
+            </div>
+
+            <div id="transcribe-warnings" class="alert alert-warning alert-soft text-xs py-2.5" hidden></div>
+
+            <article class="card card-border bg-base-100 p-4 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="font-display text-sm font-semibold">完整转写文本</h2>
+                <span id="transcribe-char-count" class="badge badge-xs badge-ghost tabular-nums">0 字符</span>
+              </div>
+              <div id="transcribe-text-out" class="p-3.5 rounded-lg bg-base-200/60 border border-base-300 text-sm leading-relaxed whitespace-pre-wrap break-words"></div>
+            </article>
+
+            <article id="transcribe-segments-card" class="card card-border bg-base-100 p-4 space-y-3" hidden>
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="font-display text-sm font-semibold">时间轴分段</h2>
+                <span id="transcribe-segments-count" class="badge badge-xs badge-ghost tabular-nums">0 段</span>
+              </div>
+              <div id="transcribe-segments-list" class="space-y-1.5 max-h-[420px] overflow-y-auto thin-scroll pr-1"></div>
+            </article>
+          </section>
+        </div><!-- /view-transcription -->
+
+        <!-- ============ 8. 运行日志视图 ============ -->
         <div id="view-logs" class="space-y-4" hidden>
           <section class="card card-border bg-base-100 shadow-xs p-3.5 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-3">
@@ -871,6 +1006,14 @@
                 <span class="flex items-center gap-2.5">
                   <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h11M3 12h8M3 18h6" /><path d="m17 15 3 3 3-3M20 6v12" /></svg>
                   文档重排
+                </span>
+              </button>
+            </li>
+            <li>
+              <button type="button" class="nav-item justify-between" data-view="transcription">
+                <span class="flex items-center gap-2.5">
+                  <svg class="w-4 h-4 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" /><path d="M19 10v2a7 7 0 0 1-14 0v-2" /><line x1="12" y1="19" x2="12" y2="22" /></svg>
+                  语音转写
                 </span>
               </button>
             </li>
@@ -1073,6 +1216,13 @@
         </div>
         <div class="flex items-center justify-between gap-3 p-2.5 rounded-box bg-base-200/60 border border-base-300">
           <div class="min-w-0">
+            <div class="text-xs font-medium">OpenAI Audio Transcriptions</div>
+            <div class="font-mono text-xs text-base-content/70 truncate" data-ep-display="/v1/audio/transcriptions"></div>
+          </div>
+          <button type="button" class="btn btn-xs btn-outline copy-endpoint shrink-0" data-endpoint-path="/v1/audio/transcriptions">复制</button>
+        </div>
+        <div class="flex items-center justify-between gap-3 p-2.5 rounded-box bg-base-200/60 border border-base-300">
+          <div class="min-w-0">
             <div class="text-xs font-medium">Vercel AI SDK (@ai-sdk/gateway)</div>
             <div class="font-mono text-xs text-base-content/70 truncate" data-ep-display="/v4/ai"></div>
           </div>
@@ -1135,6 +1285,6 @@
   <!-- 堆叠式 Toast 容器 -->
   <div id="toast-stack" class="toast toast-end toast-bottom z-[1000] gap-2 pointer-events-none"></div>
 
-  <script src="/app.js?v=20261215-daisyui"></script>
+  <script src="/app.js?v=20261219-transcribe"></script>
 </body>
 </html>

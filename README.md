@@ -18,7 +18,8 @@
 - ✅ **图片生成**：管理后台「图片生成」选项卡，默认 `bytedance/seedream-5.0-pro`；可上传参考图走 `/v1/images/edits`，结果落盘到服务器并可回看历史
 - ✅ **向量嵌入（Embeddings）**：支持 `cohere/embed-v5.0-pro` 等 Vercel Embedding 模型；兼容 OpenAI `/v1/embeddings` 与 Vercel AI SDK `@ai-sdk/gateway`（`/v4/ai/embedding-model`）；支持按模型注入默认参数（如 `dimensions`、`encoding_format`、`providerOptions`）、Cohere 参数映射、代理 Key tokens/cost 统计，并在管理后台提供「向量嵌入」调试面板（含余弦相似度对比）
 - ✅ **文档重排（Rerank）**：支持 `cohere/rerank-v5-pro`、`cohere/rerank-v5-fast`、`cohere/rerank-v3.5`、`voyage/rerank-3` 等 Vercel Reranking 模型；兼容 Cohere v1（`POST /v1/rerank`，支持对象文档 / `rank_fields` / `return_documents`）、Cohere v2（`POST /v2/rerank`）与 Vercel AI SDK `@ai-sdk/gateway`（`/v4/ai/reranking-model`）；支持按模型注入默认参数（`top_n`、`max_tokens_per_doc`、`providerOptions` 等）、代理 Key 用量统计，并在管理后台提供「文档重排」调试面板
-- ✅ **代理 Key 管理**：后台「代理 Key」选项卡在线增删 / 启停客户端调用 `/v1` / `/v2` 用的 Key（支持随机生成、完整 Key 复制）；按 Key 统计聊天、嵌入与重排接口的消耗（tokens + 上游返回的美元 cost）与缓存命中率（`cached_tokens / prompt_tokens`），统计持久化到 `data/proxy-keys.json`
+- ✅ **语音转写（Transcription）**：支持 `google/gemini-transcribe-1` 等 Vercel Transcription 模型（最长 8 小时预录音频、词级时间戳、最多 8 人说话人分离、最多 1,000 个自定义词表、93 种语言）；兼容 OpenAI `POST /v1/audio/transcriptions`（`multipart/form-data` 与 JSON，`json` / `verbose_json` / `text` / `srt` / `vtt`）与 Vercel AI SDK `@ai-sdk/gateway`（`/v{3,4}/ai/transcription-model`）；支持按模型注入默认参数与代理 Key 用量统计，并在管理后台提供「语音转写」调试面板
+- ✅ **代理 Key 管理**：后台「代理 Key」选项卡在线增删 / 启停客户端调用 `/v1` / `/v2` 用的 Key（支持随机生成、完整 Key 复制）；按 Key 统计聊天、嵌入、重排与语音转写接口的消耗（tokens + 上游返回的美元 cost）与缓存命中率（`cached_tokens / prompt_tokens`），统计持久化到 `data/proxy-keys.json`
 
 ## 快速开始
 
@@ -68,7 +69,8 @@ print(resp.choices[0].message.content)
 - `POST /v1/embeddings`（支持 `cohere/embed-v5.0-pro` 等模型，注入默认参数 + 用量/费用统计）
 - `POST /v1/rerank`（Cohere v1 重排协议，支持 `cohere/rerank-v5-pro` 等模型、对象文档、`rank_fields`、`return_documents`）
 - `POST /v2/rerank`（Cohere v2 重排协议，适配 Cohere v2 SDK 与 REST 调用）
-- `POST /v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/reranking-model`、`/v{1,2,3,4}/ai/language-model`（Vercel AI SDK `@ai-sdk/gateway` 原生协议）
+- `POST /v1/audio/transcriptions`（OpenAI 兼容语音转写接口，内部转为 Vercel AI Gateway `/v4/ai/transcription-model`，支持 `google/gemini-transcribe-1` 等模型）
+- `POST /v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/reranking-model`、`/v{3,4}/ai/transcription-model`、`/v{1,2,3,4}/ai/language-model`（Vercel AI SDK `@ai-sdk/gateway` 原生协议）
 - `POST /v1/images/generations`
 - `POST /v1/images/edits`
 - `POST /v1/search`（Vercel 内置搜索工具封装，见下节）
@@ -177,6 +179,71 @@ const result = await rerank({
 });
 ```
 
+### Vercel 语音转写模型（如 `google/gemini-transcribe-1`）
+
+由于 Vercel AI Gateway 上游不提供 OpenAI 风格的 `/v1/audio/transcriptions`，而是使用 `/v4/ai/transcription-model` JSON 协议，本网关同时兼容两种调用方式：
+
+1. **OpenAI 兼容接口（`POST /v1/audio/transcriptions`，支持 `multipart/form-data` 与 JSON）**：
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8787/v1", api_key="sk-your-proxy-key")
+with open("meeting.mp3", "rb") as f:
+    resp = client.audio.transcriptions.create(
+        model="google/gemini-transcribe-1",
+        file=f,
+        language="zh-CN",
+        response_format="verbose_json",
+    )
+print(resp.text)
+```
+
+```bash
+curl http://localhost:8787/v1/audio/transcriptions \
+  -H "Authorization: Bearer sk-your-proxy-key" \
+  -F "model=google/gemini-transcribe-1" \
+  -F "file=@meeting.mp3" \
+  -F "mode=VERBATIM" \
+  -F "diarization=true" \
+  -F "word_timestamp=true" \
+  -F "language_codes=zh-CN,en-US" \
+  -F "custom_vocabulary=Vercel,Gemini" \
+  -F "response_format=verbose_json"
+```
+
+- `response_format` 支持 `json`（默认）、`verbose_json`、`text`、`srt`、`vtt`。
+- JSON 请求可直接传 `{"model": "google/gemini-transcribe-1", "audio": "<base64 或 data URL>", "mediaType": "audio/mpeg", "providerOptions": {"google": {"mode": "SMART"}}}`。
+- 在后台「模型参数」页添加 `google/gemini-transcribe-1` 并配置默认 `mode`、`diarization`、`wordTimestamp`、`languageCodes`、`customVocabulary` 或 `providerOptions` 后，不仅会在 `GET /v1/models` 中返回（`type: "transcription"`），还会在调用时自动合并未传字段（客户端传入的字段始终优先）。
+- 注意：Gemini 的 `SMART` 模式不支持同时开启 `wordTimestamp` 与 `diarization`；说话人分离支持最多 8 人（≤15 分钟音频）；`customVocabulary` 最多 1,000 个词条。
+
+2. **Vercel AI SDK（`@ai-sdk/gateway`）**：
+
+```typescript
+import { experimental_transcribe as transcribe } from 'ai';
+import { createGateway } from '@ai-sdk/gateway';
+import { readFile } from 'node:fs/promises';
+
+const gateway = createGateway({
+  baseURL: 'http://localhost:8787/v4/ai',
+  apiKey: 'sk-your-proxy-key',
+});
+
+const result = await transcribe({
+  model: gateway.transcriptionModel('google/gemini-transcribe-1'),
+  audio: await readFile('meeting.mp3'),
+  providerOptions: {
+    google: {
+      mode: 'VERBATIM',
+      diarization: true,
+      languageCodes: ['zh-CN'],
+      customVocabulary: ['Vercel', 'AI Gateway'],
+    },
+  },
+});
+console.log(result.text);
+```
+
 ### Vercel 搜索 API（Perplexity / Exa / Tako / Browserbase / Parallel）
 
 Vercel AI Gateway 的搜索是 Chat Completions 里的 server tool（`vercel:perplexity_search` 等），上游执行搜索后返回基于实时结果的回答。本网关提供两种更简单的用法：
@@ -259,6 +326,8 @@ print(resp.choices[0].message.content)
 | POST | `/api/embeddings/generate` | 调试生成向量 `{ model?, input, dimensions?, encoding_format?, inputType? }` |
 | GET | `/api/rerank/models` | 获取可用 Rerank 模型列表（优先从上游 `/models` 拉取并合并内置目录） |
 | POST | `/api/rerank/run` | 调试文档重排 `{ model?, query, documents, top_n?, max_tokens_per_doc?, apiVersion?, rank_fields?, return_documents? }` |
+| GET | `/api/transcription/models` | 获取可用 Transcription 模型列表（优先从上游 `/models` 拉取并合并内置目录） |
+| POST | `/api/transcription/run` | 调试语音转写（`multipart/form-data` 或 JSON `{ model?, audio, mediaType?, mode?, diarization?, wordTimestamp?, languageCodes?, customVocabulary?, providerOptions? }`） |
 
 ## 数据存储
 
@@ -268,8 +337,8 @@ Key、代理 Key（含用量统计）、设置与图片生成历史以 JSON 明�
 
 ## 用量统计说明
 
-- 统计范围：聊天接口 `POST /v1/chat/completions`（含搜索别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`，嵌入接口 `/v1/embeddings`、`/v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/language-model`，以及重排接口 `/v1/rerank`、`/v2/rerank`、`/v{1,2,3,4}/ai/reranking-model`；图片不计入。
-- 数据来源：上游响应的 `usage`、`meta.tokens` / `meta.billed_units` 与 `providerMetadata.gateway.cost` 字段。非流式直接解析 JSON；流式请求会在客户端未指定时注入 `stream_options.include_usage` 并旁路嗅探 SSE 尾块，兼容 OpenAI / Anthropic / Cohere / AI SDK 字段命名。
+- 统计范围：聊天接口 `POST /v1/chat/completions`（含搜索别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`，嵌入接口 `/v1/embeddings`、`/v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/language-model`，重排接口 `/v1/rerank`、`/v2/rerank`、`/v{1,2,3,4}/ai/reranking-model`，以及语音转写接口 `/v1/audio/transcriptions`、`/v{3,4}/ai/transcription-model`；图片不计入。
+- 数据来源：上游响应的 `usage`、`meta.tokens` / `meta.billed_units`、`providerMetadata.google.usageMetadata` 与 `providerMetadata.gateway.cost` 字段。非流式直接解析 JSON；流式请求会在客户端未指定时注入 `stream_options.include_usage` 并旁路嗅探 SSE 尾块，兼容 OpenAI / Anthropic / Cohere / Google / AI SDK 字段命名。
 - 缓存命中率 = `cached_tokens / prompt_tokens`（取 `prompt_tokens_details.cached_tokens` 或 `cache_read_input_tokens`）。
 - 消耗 (USD) 取上游返回的 `usage.cost` 等字段，上游未返回时该列显示 `—`，tokens 统计不受影响。
 
