@@ -26,6 +26,10 @@ const VIEWS = {
     title: '文档重排',
     subtitle: '调试 Cohere v1 / v2 与 Vercel AI SDK 文档相关性重排接口',
   },
+  transcription: {
+    title: '语音转写',
+    subtitle: '调试 Gemini Transcribe 1 等语音转文字模型（兼容 /v1/audio/transcriptions 与 /v4/ai/transcription-model）',
+  },
   logs: {
     title: '运行日志',
     subtitle: '通过 SSE 实时监控代理 Key 调度、上游状态码、重试与 Debug 诊断信息',
@@ -53,6 +57,8 @@ const PARAM_PRESETS = [
   { key: 'encoding_format', type: 'string', value: 'float' },
   { key: 'top_n', type: 'number', value: '5' },
   { key: 'max_tokens_per_doc', type: 'number', value: '4096' },
+  { key: 'mode', type: 'string', value: 'VERBATIM' },
+  { key: 'diarization', type: 'boolean', value: 'true' },
 ];
 
 const STATUS_META = {
@@ -95,6 +101,11 @@ const state = {
   // 文档重排
   rerankModelsLoaded: false,
   latestRerank: null,
+  // 语音转写
+  transcriptionModelsLoaded: false,
+  transcriptionFile: null,
+  transcriptionAudioUrl: '',
+  latestTranscription: null,
 };
 
 // ================= 通用工具 =================
@@ -333,6 +344,7 @@ function updateEndpointsUI() {
     '#proxy-url': origin + '/v1',
     '#anthropic-url': origin,
     '#rerank-url': origin + '/v2/rerank',
+    '#transcribe-url': origin + '/v1/audio/transcriptions',
     '#aisdk-url': origin + '/v4/ai',
     '#sidebar-proxy-url': origin + '/v1',
   };
@@ -410,6 +422,7 @@ function switchView(view, updateHash = true) {
   if (view === 'images') loadImageHistory();
   if (view === 'embeddings') loadEmbeddingModels();
   if (view === 'rerank') loadRerankModels();
+  if (view === 'transcription') loadTranscriptionModels();
   if (view === 'pkeys') loadProxyKeys();
 }
 
@@ -2780,7 +2793,326 @@ $('#btn-rerank-run').addEventListener('click', async () => {
   }
 });
 
-// ================= 7. 运行日志 =================
+// ================= 7. 语音转写 =================
+const MAX_TRANSCRIBE_BYTES = 70 * 1024 * 1024;
+
+function fmtBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function fmtDuration(sec) {
+  if (sec === null || sec === undefined || !Number.isFinite(Number(sec))) return '—';
+  const total = Math.max(0, Number(sec));
+  const m = Math.floor(total / 60);
+  const s = total - m * 60;
+  return m > 0 ? `${m}m ${s.toFixed(1)}s` : `${s.toFixed(2)}s`;
+}
+
+function fmtCueTime(seconds, sep = ':') {
+  const safe = Math.max(0, Number(seconds) || 0);
+  const totalMs = Math.round(safe * 1000);
+  const ms = totalMs % 1000;
+  const totalSec = Math.floor(totalMs / 1000);
+  const s = totalSec % 60;
+  const totalMin = Math.floor(totalSec / 60);
+  const m = totalMin % 60;
+  const h = Math.floor(totalMin / 60);
+  const pad2 = (x) => String(x).padStart(2, '0');
+  const pad3 = (x) => String(x).padStart(3, '0');
+  if (sep === ':') return `${h > 0 ? pad2(h) + ':' : ''}${pad2(m)}:${pad2(s)}.${pad3(ms)}`;
+  return `${pad2(h)}:${pad2(m)}:${pad2(s)}${sep}${pad3(ms)}`;
+}
+
+function buildSubtitleClient(segments, fallbackText, duration, mode = 'srt') {
+  const sep = mode === 'vtt' ? '.' : ',';
+  const rows = Array.isArray(segments) && segments.length > 0
+    ? segments
+    : (fallbackText ? [{ start: 0, end: Number(duration) || 0, text: fallbackText }] : []);
+  const cues = rows.map((seg, i) => {
+    const hasSpk = seg.speaker !== undefined && seg.speaker !== null && seg.speaker !== '';
+    const line = hasSpk ? `[${seg.speaker}] ${seg.text}` : seg.text;
+    return `${i + 1}\n${fmtCueTime(seg.start, sep)} --> ${fmtCueTime(seg.end, sep)}\n${String(line || '').trim()}`;
+  });
+  return mode === 'vtt' ? `WEBVTT\n\n${cues.join('\n\n')}\n` : `${cues.join('\n\n')}\n`;
+}
+
+function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function parseTranscribeVocab(raw) {
+  return String(raw || '').split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+function syncTranscribeChips() {
+  const val = ($('#transcribe-model')?.value || '').trim();
+  $$('#transcribe-chips .transcribe-chip').forEach((btn) => {
+    const active = btn.dataset.model === val;
+    btn.classList.toggle('btn-primary', active);
+    btn.classList.toggle('btn-ghost', !active);
+    btn.classList.toggle('border-base-300', !active);
+  });
+
+  const isGoogle = val.toLowerCase().startsWith('google/');
+  const hint = $('#transcribe-google-hint');
+  if (hint) {
+    hint.textContent = isGoogle ? 'google/* 生效' : '非 Google 透传/忽略';
+    hint.className = `badge badge-xs ${isGoogle ? 'badge-soft badge-primary' : 'badge-ghost opacity-65'}`;
+  }
+}
+
+function syncTranscribeModeUI() {
+  const isSmart = ($('#transcribe-mode')?.value || '') === 'SMART';
+  const wordCb = $('#transcribe-word-ts');
+  const diarCb = $('#transcribe-diarization');
+  const note = $('#transcribe-mode-note');
+  if (wordCb) {
+    if (isSmart) wordCb.checked = false;
+    wordCb.disabled = isSmart;
+  }
+  if (diarCb) {
+    if (isSmart) diarCb.checked = false;
+    diarCb.disabled = isSmart;
+  }
+  if (note) note.hidden = !isSmart;
+}
+
+function syncTranscribeVocabCount() {
+  const count = parseTranscribeVocab($('#transcribe-vocab')?.value).length;
+  const el = $('#transcribe-vocab-count');
+  if (!el) return;
+  el.textContent = `${count} / 1000 词`;
+  el.className = `badge badge-xs tabular-nums ${count > 1000 ? 'badge-soft badge-error' : count > 0 ? 'badge-soft badge-primary' : 'badge-ghost'}`;
+}
+
+async function loadTranscriptionModels() {
+  syncTranscribeChips();
+  syncTranscribeModeUI();
+  syncTranscribeVocabCount();
+  if (state.transcriptionModelsLoaded) return;
+  try {
+    const r = await api('/api/transcription/models');
+    const dl = $('#transcribe-model-list');
+    if (dl && Array.isArray(r.items)) {
+      dl.innerHTML = r.items.map((m) => {
+        const isLive = Array.isArray(m.tags) && m.tags.includes('websocket-transcription') && /live|realtime|streaming/i.test(m.id);
+        const label = `${m.name || m.id}${isLive ? '（WebSocket 实时）' : ''}`;
+        return `<option value="${escapeHtml(m.id)}">${escapeHtml(label)}</option>`;
+      }).join('');
+      state.transcriptionModelsLoaded = true;
+    }
+  } catch {}
+}
+
+function clearTranscribeFile() {
+  if (state.transcriptionAudioUrl) {
+    URL.revokeObjectURL(state.transcriptionAudioUrl);
+    state.transcriptionAudioUrl = '';
+  }
+  state.transcriptionFile = null;
+  const player = $('#transcribe-audio-player');
+  if (player) player.removeAttribute('src');
+  $('#transcribe-file').value = '';
+  $('#transcribe-file-info').hidden = true;
+  $('#btn-transcribe-clear-file').hidden = true;
+}
+
+function setTranscribeFile(file) {
+  if (!file) return;
+  if (file.size === 0) return toast('音频文件为空', 'err');
+  if (file.size > MAX_TRANSCRIBE_BYTES) return toast('音频文件超过 70MB 限制', 'err');
+
+  clearTranscribeFile();
+  state.transcriptionFile = file;
+  state.transcriptionAudioUrl = URL.createObjectURL(file);
+  $('#transcribe-file-name').textContent = file.name || 'audio';
+  $('#transcribe-file-mime').textContent = file.type || 'audio/auto';
+  $('#transcribe-file-size').textContent = fmtBytes(file.size);
+  $('#transcribe-audio-player').src = state.transcriptionAudioUrl;
+  $('#transcribe-file-info').hidden = false;
+  $('#btn-transcribe-clear-file').hidden = false;
+  $('#transcribe-form-error').hidden = true;
+}
+
+function renderTranscriptionResult(res) {
+  state.latestTranscription = res;
+  $('#transcribe-result').hidden = false;
+
+  const tokens = res.usage
+    ? `${res.usage.promptTokens || 0} / ${res.usage.completionTokens || 0}`
+    : null;
+  const cost = res.usage?.cost;
+  const pills = [
+    `模型 <strong class="font-mono">${escapeHtml(res.model)}</strong>`,
+    res.language ? `语言 <strong>${escapeHtml(res.language)}</strong>` : null,
+    res.durationInSeconds !== null && res.durationInSeconds !== undefined
+      ? `时长 <strong>${fmtDuration(res.durationInSeconds)}</strong>`
+      : null,
+    tokens ? `Tokens <strong>${tokens}</strong>` : null,
+    cost ? `费用 <strong>$${Number(cost).toFixed(6)}</strong>` : null,
+    res.elapsedMs !== undefined ? `耗时 <strong>${res.elapsedMs} ms</strong>` : null,
+  ].filter(Boolean);
+  $('#transcribe-summary-meta').innerHTML = pills.map((p) => `<span class="badge badge-sm badge-soft badge-neutral gap-1 tabular-nums">${p}</span>`).join('');
+
+  const warnBox = $('#transcribe-warnings');
+  const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+  if (warnings.length > 0) {
+    warnBox.hidden = false;
+    warnBox.textContent = warnings.map((w) => (typeof w === 'string' ? w : (w?.message || JSON.stringify(w)))).join('；');
+  } else {
+    warnBox.hidden = true;
+  }
+
+  const text = String(res.text || '');
+  $('#transcribe-text-out').textContent = text || '（无转写文本）';
+  $('#transcribe-char-count').textContent = `${text.length} 字符`;
+
+  const segCard = $('#transcribe-segments-card');
+  const segList = $('#transcribe-segments-list');
+  const segs = Array.isArray(res.segments) ? res.segments : [];
+  if (segs.length > 0) {
+    segCard.hidden = false;
+    $('#transcribe-segments-count').textContent = `${segs.length} 段`;
+    segList.innerHTML = segs.map((seg) => {
+      const hasSpk = seg.speaker !== undefined && seg.speaker !== null && seg.speaker !== '';
+      return `
+        <div class="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-base-200/55 border border-base-300/70 text-xs leading-relaxed">
+          <span class="font-mono text-[11px] text-base-content/55 shrink-0 tabular-nums pt-0.5">${fmtCueTime(seg.start)} → ${fmtCueTime(seg.end)}</span>
+          ${hasSpk ? `<span class="badge badge-xs badge-soft badge-primary shrink-0">${escapeHtml(String(seg.speaker))}</span>` : ''}
+          <span class="break-words flex-1">${escapeHtml(seg.text || '')}</span>
+        </div>`;
+    }).join('');
+  } else {
+    segCard.hidden = true;
+    segList.innerHTML = '';
+  }
+}
+
+$('#transcribe-model').addEventListener('input', syncTranscribeChips);
+$$('#transcribe-chips .transcribe-chip').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    $('#transcribe-model').value = btn.dataset.model;
+    syncTranscribeChips();
+  });
+});
+$('#transcribe-mode').addEventListener('change', syncTranscribeModeUI);
+$('#transcribe-vocab').addEventListener('input', syncTranscribeVocabCount);
+$('#transcribe-vocab').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    e.preventDefault();
+    $('#btn-transcribe-run').click();
+  }
+});
+
+const transcribeDropzone = $('#transcribe-dropzone');
+transcribeDropzone.addEventListener('click', () => $('#transcribe-file').click());
+transcribeDropzone.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    $('#transcribe-file').click();
+  }
+});
+transcribeDropzone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  transcribeDropzone.classList.add('dropzone-active');
+});
+transcribeDropzone.addEventListener('dragleave', () => transcribeDropzone.classList.remove('dropzone-active'));
+transcribeDropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  transcribeDropzone.classList.remove('dropzone-active');
+  const f = e.dataTransfer?.files?.[0];
+  if (f) setTranscribeFile(f);
+});
+$('#transcribe-file').addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  if (f) setTranscribeFile(f);
+  e.target.value = '';
+});
+$('#btn-transcribe-clear-file').addEventListener('click', clearTranscribeFile);
+
+$('#btn-transcribe-copy-text').addEventListener('click', () => {
+  if (state.latestTranscription) copyText(state.latestTranscription.text || '', '已复制转写文本');
+});
+$('#btn-transcribe-copy-json').addEventListener('click', () => {
+  if (state.latestTranscription) copyText(JSON.stringify(state.latestTranscription, null, 2), '已复制完整 JSON');
+});
+$('#btn-transcribe-dl-txt').addEventListener('click', () => {
+  if (!state.latestTranscription) return;
+  downloadTextFile('transcript.txt', state.latestTranscription.text || '');
+});
+$('#btn-transcribe-dl-srt').addEventListener('click', () => {
+  const r = state.latestTranscription;
+  if (!r) return;
+  downloadTextFile('transcript.srt', buildSubtitleClient(r.segments, r.text, r.durationInSeconds, 'srt'));
+});
+$('#btn-transcribe-dl-vtt').addEventListener('click', () => {
+  const r = state.latestTranscription;
+  if (!r) return;
+  downloadTextFile('transcript.vtt', buildSubtitleClient(r.segments, r.text, r.durationInSeconds, 'vtt'), 'text/vtt;charset=utf-8');
+});
+
+$('#btn-transcribe-run').addEventListener('click', async () => {
+  const errEl = $('#transcribe-form-error');
+  if (!state.transcriptionFile) {
+    errEl.textContent = '请先选择或拖入一个音频文件';
+    errEl.hidden = false;
+    return;
+  }
+  const vocab = parseTranscribeVocab($('#transcribe-vocab').value);
+  if (vocab.length > 1000) {
+    errEl.textContent = `自定义词表最多支持 1000 个词条（当前 ${vocab.length} 个）`;
+    errEl.hidden = false;
+    return;
+  }
+  errEl.hidden = true;
+
+  const form = new FormData();
+  form.append('file', state.transcriptionFile);
+  form.append('model', $('#transcribe-model').value.trim() || 'google/gemini-transcribe-1');
+  const mode = $('#transcribe-mode').value;
+  if (mode) form.append('mode', mode);
+  const langs = $('#transcribe-langs').value.trim();
+  if (langs) form.append('languageCodes', langs);
+  if ($('#transcribe-word-ts').checked) form.append('wordTimestamp', 'true');
+  if ($('#transcribe-diarization').checked) form.append('diarization', 'true');
+  if (vocab.length > 0) form.append('customVocabulary', JSON.stringify(vocab));
+
+  const btn = $('#btn-transcribe-run');
+  setBtnLoading(btn, true, '转写中…');
+  try {
+    const headers = {};
+    if (state.token) headers['x-admin-token'] = state.token;
+    const resp = await fetch('/api/transcription/run', { method: 'POST', headers, body: form });
+    if (resp.status === 401) {
+      toast('管理令牌无效或缺失，请点击右上角设置', 'err');
+      openModal('modal-token');
+      throw new Error('unauthorized');
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data?.error?.message || `HTTP ${resp.status}`);
+    renderTranscriptionResult(data);
+    toast(`转写完成（${(data.text || '').length} 字符）`, 'ok');
+  } catch (e) {
+    if (e.message !== 'unauthorized') {
+      errEl.textContent = e.message;
+      errEl.hidden = false;
+      toast(e.message, 'err');
+    }
+  } finally {
+    setBtnLoading(btn, false);
+  }
+});
+
+// ================= 8. 运行日志 =================
 const LEVEL_RANK = { debug: 0, info: 1, warn: 2, error: 3 };
 const LOG_LEVEL_STYLE = {
   debug: 'text-neutral-content/50',

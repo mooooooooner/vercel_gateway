@@ -13,7 +13,14 @@ import {
   normalizeRerankBody,
   adaptRerankDefaultsForAiSdk,
 } from './rerank.js';
+import {
+  BUILTIN_TRANSCRIPTION_MODELS,
+  handleOpenAiTranscription,
+  normalizeAiSdkTranscriptionBody,
+} from './transcription.js';
 import { log } from './logger.js';
+
+const rawMultipart = express.raw({ type: 'multipart/form-data', limit: '100mb' });
 
 // 客户端代理鉴权：Authorization: Bearer 或 x-api-key。
 // 代理 Key 由后台页面管理（data/proxy-keys.json，启动时用 .env 的 PROXY_API_KEYS 做种子）。
@@ -86,6 +93,7 @@ const EXTRA_MODELS = [
   })),
   ...BUILTIN_EMBEDDING_MODELS,
   ...BUILTIN_RERANK_MODELS,
+  ...BUILTIN_TRANSCRIPTION_MODELS,
 ];
 
 // 仅保留已配置且启用的模型，并尽量用上游元数据补全字段；
@@ -137,6 +145,7 @@ async function handleForward(req, res, pathName, mergeDefaults, track = false, b
     proxyLabel: req.proxyKeyLabel,
     baseUrl: opts.baseUrl,
     modelName: modelOverride || body?.model || '?',
+    timeoutMs: opts.timeoutMs,
   });
   if (!result.ok) {
     if (track && req.proxyKeyId) proxyKeyStore.recordFailure(req.proxyKeyId);
@@ -190,7 +199,7 @@ export function createProxyRouter() {
   const router = express.Router();
   router.use(proxyAuth);
 
-  // 聊天、嵌入与重排接口开启按代理 Key 的用量统计；images / count_tokens 不统计。
+  // 聊天、嵌入、重排与语音转写接口开启按代理 Key 的用量统计；images / count_tokens 不统计。
   // model 为搜索别名（perplexity/search 等）时改写为「底层模型 + 搜索 server tool」再转发。
   router.post('/chat/completions', (req, res) => {
     const rewritten = rewriteSearchAliasBody(req.body || {});
@@ -217,6 +226,7 @@ export function createProxyRouter() {
   router.post('/responses', (req, res) => handleForward(req, res, '/responses', true, true));
   router.post('/images/generations', (req, res) => handleForward(req, res, '/images/generations', true));
   router.post('/images/edits', (req, res) => handleForward(req, res, '/images/edits', true));
+  router.post('/audio/transcriptions', rawMultipart, handleOpenAiTranscription);
 
   // Vercel 搜索 API：POST /v1/search { query, provider?, model?, max_results?, ... }
   // 内部转成 chat/completions + vercel:<provider>_search server tool，返回标准 chat 响应。
@@ -278,7 +288,7 @@ export function createV2ProxyRouter() {
 
 /**
  * Vercel AI SDK (@ai-sdk/gateway) 原生协议代理：
- * 支持 baseURL 指向 /v1/ai、/v2/ai、/v3/ai 或 /v4/ai，覆盖 /embedding-model、/reranking-model 与 /language-model。
+ * 支持 baseURL 指向 /v1/ai、/v2/ai、/v3/ai 或 /v4/ai，覆盖 /embedding-model、/reranking-model、/transcription-model 与 /language-model。
  */
 export function createAiSdkRouter(version = 'v4') {
   const router = express.Router();
@@ -299,6 +309,15 @@ export function createAiSdkRouter(version = 'v4') {
       adaptDefaults: adaptRerankDefaultsForAiSdk,
     })
   );
+  router.post('/transcription-model', (req, res) => {
+    const modelId = req.get('ai-model-id') || '';
+    handleForward(req, res, '/transcription-model', false, true, null, {
+      baseUrl,
+      modelOverride: modelId,
+      timeoutMs: 600000,
+      transformBody: (body) => normalizeAiSdkTranscriptionBody(body, modelId),
+    });
+  });
   router.post('/language-model', (req, res) =>
     handleForward(req, res, '/language-model', true, true, null, {
       baseUrl,

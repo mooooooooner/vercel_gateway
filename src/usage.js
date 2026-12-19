@@ -1,5 +1,5 @@
 // 从上游响应中提取 usage 统计（tokens / cost / 缓存命中）。
-// 兼容 OpenAI chat/completions、Responses、Anthropic messages、Cohere Rerank 等字段命名。
+// 兼容 OpenAI chat/completions、Responses、Anthropic messages、Cohere Rerank、Google/AI SDK Transcription 等字段命名。
 
 function num(v) {
   if (v === null || v === undefined) return null;
@@ -18,30 +18,42 @@ export function extractUsage(data) {
   const meta = data?.meta || data?.providerMetadata?.cohere?.meta;
   const metaTokens = meta?.tokens && typeof meta.tokens === 'object' ? meta.tokens : null;
   const metaBilled = meta?.billed_units && typeof meta.billed_units === 'object' ? meta.billed_units : null;
+  const googleUsage = data?.providerMetadata?.google?.usageMetadata || data?.usageMetadata || null;
+  const hasGoogleUsage = Boolean(googleUsage && typeof googleUsage === 'object');
+
+  const inputObj = hasUsage && u.inputTokens && typeof u.inputTokens === 'object' ? u.inputTokens : null;
+  const outputObj = hasUsage && u.outputTokens && typeof u.outputTokens === 'object' ? u.outputTokens : null;
 
   const completion = num(
-    (hasUsage ? (u.completion_tokens ?? u.output_tokens) : null)
+    (hasUsage ? (u.completion_tokens ?? u.output_tokens ?? outputObj?.total ?? u.outputTokens) : null)
       ?? metaTokens?.output_tokens
       ?? metaBilled?.output_tokens
+      ?? (hasGoogleUsage ? googleUsage.candidatesTokenCount : null)
   );
   const prompt = num(
     (hasUsage
       ? (u.prompt_tokens
         ?? u.input_tokens
+        ?? inputObj?.total
+        ?? u.inputTokens
         ?? u.tokens
         ?? (completion === null ? u.total_tokens : null))
       : null)
       ?? metaTokens?.input_tokens
       ?? metaBilled?.input_tokens
+      ?? (hasGoogleUsage ? googleUsage.promptTokenCount : null)
   );
-  const cached = hasUsage
-    ? num(
-        u.prompt_tokens_details?.cached_tokens
-          ?? u.input_tokens_details?.cached_tokens
-          ?? u.cache_read_input_tokens
-          ?? u.cached_tokens
-      )
-    : null;
+  const cached = num(
+    (hasUsage
+      ? (u.prompt_tokens_details?.cached_tokens
+        ?? u.input_tokens_details?.cached_tokens
+        ?? u.cache_read_input_tokens
+        ?? u.cached_tokens
+        ?? inputObj?.cacheRead
+        ?? u.cachedInputTokens)
+      : null)
+      ?? (hasGoogleUsage ? googleUsage.cachedContentTokenCount : null)
+  );
   const cost = num(
     (hasUsage ? (u.cost ?? u.total_cost ?? u.gateway_cost ?? u.cost_usd) : null)
       ?? data?.providerMetadata?.gateway?.cost
