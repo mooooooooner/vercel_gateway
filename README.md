@@ -40,6 +40,7 @@ npm start
 | --- | --- |
 | `PORT` | 服务端口，默认 `8787` |
 | `ADMIN_TOKEN` | 管理后台 / `/api` 接口令牌。留空则无鉴权 |
+| `MAINTAIN_TOKEN` | 可选：模型目录维护专用令牌，仅允许访问 `GET /api/models/catalog` 与 `POST /api/models/sync`。需同时设置 `ADMIN_TOKEN` 才具备最小权限隔离 |
 | `PROXY_API_KEYS` | 客户端调用 `/v1` 所需的 Key，逗号分隔多个。**启动时会自动迁移进 `data/proxy-keys.json`**，之后在后台「代理 Key」页管理即可，改 `.env` 不再需要重启。留空且后台也无 Key 则不校验 |
 | `GATEWAY_BASE_URL` | 上游地址，默认 `https://ai-gateway.vercel.sh/v1` |
 | `GATEWAY_CREDITS_URL` | 额度查询地址，默认 `https://ai-gateway.vercel.sh/v1/credits` |
@@ -70,11 +71,14 @@ print(resp.choices[0].message.content)
 - `POST /v1/rerank`（Cohere v1 重排协议，支持 `cohere/rerank-v5-pro` 等模型、对象文档、`rank_fields`、`return_documents`）
 - `POST /v2/rerank`（Cohere v2 重排协议，适配 Cohere v2 SDK 与 REST 调用）
 - `POST /v1/audio/transcriptions`（OpenAI 兼容语音转写接口，内部转为 Vercel AI Gateway `/v4/ai/transcription-model`，支持 `google/gemini-transcribe-1` 等模型）
-- `POST /v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/reranking-model`、`/v{3,4}/ai/transcription-model`、`/v{1,2,3,4}/ai/language-model`（Vercel AI SDK `@ai-sdk/gateway` 原生协议）
+- `POST /v1/audio/speech`（OpenAI 兼容语音合成 TTS 接口，内部转为 Vercel AI Gateway `/v4/ai/speech-model`，返回音频字节流，支持 `fish-audio/s3-pro-free`、`openai/tts-1`、`inworld/inworld-tts-2`、`elevenlabs/eleven-flash-v2` 等模型）
+- `POST /v1/videos` / `POST /v1/videos/generations`、`GET /v1/videos/:id`、`GET /v1/videos/content?token=...`（异步视频生成 REST 封装，底层走 `/v4/ai/video-model/start`、`/status` 与无鉴权流式 `/content`，状态查询自动绑定创建任务时的上游 Key）
+- `POST /v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/reranking-model`、`/v{3,4}/ai/transcription-model`、`/v{1,2,3,4}/ai/speech-model`、`/v{1,2,3,4}/ai/video-model`（含 `/start`、`/status`、`GET /content`）、`/v{1,2,3,4}/ai/language-model`（Vercel AI SDK `@ai-sdk/gateway` 原生协议）
 - `POST /v1/images/generations`
 - `POST /v1/images/edits`
-- `POST /v1/search`（Vercel 内置搜索工具封装，见下节）
-- `GET  /v1/models`（仅返回后台「模型参数」页里已配置且已启用的模型）
+- `POST /v1/search`（Vercel 内置搜索工具封装，支持 `perplexity` / `exa` / `tako` / `browserbase` / `parallel` / `deepseek`）
+- `POST /v1/fetch`（Vercel 内置网页抓取工具封装，支持 `browserbase` / `deepseek`，上游同样经由 Chat Completions server tools 执行，无独立直连上游 REST 端点）
+- `GET  /v1/models`（返回后台「模型参数」已配置模型 ∪ `model-catalog.json` 中受支持且启用的模型，再按 `modelEnabled` 过滤；上游不可用时回退内置定义与目录元数据）
 
 ### Vercel Embedding 模型（如 `cohere/embed-v5.0-pro`）
 
@@ -300,6 +304,11 @@ print(resp.choices[0].message.content)
 | --- | --- | --- |
 | GET | `/api/stats` | 概览统计 |
 | GET/PUT | `/api/settings` | 负载策略、按模型默认参数（`modelParams`）、模型启用开关（`modelEnabled`）与搜索 API 默认配置（`search`） |
+| GET | `/api/models/catalog` | 模型目录对账视图（支持 `ADMIN_TOKEN` 或 `MAINTAIN_TOKEN`） |
+| POST | `/api/models/sync` | 模型目录幂等同步（`dryRun` / `apply` / 安全阀 / 审计，支持 `ADMIN_TOKEN` 或 `MAINTAIN_TOKEN`） |
+| PATCH | `/api/models/catalog/enabled` | 单个或批量启停目录模型 `{ id \| ids, enabled }`（仅 `ADMIN_TOKEN`） |
+| GET | `/api/speech/models` | 获取可用 Speech / TTS 模型列表 |
+| POST | `/api/speech/generate` | 后台调试语音合成 `{ model?, text, voice?, outputFormat?, speed?, instructions? }` |
 | GET | `/api/keys` | Key 列表（脱敏） |
 | POST | `/api/keys` | 批量添加 `{ text, namePrefix? }` |
 | POST | `/api/keys/delete` | 批量删除 `{ ids }` |
@@ -329,6 +338,47 @@ print(resp.choices[0].message.content)
 | GET | `/api/transcription/models` | 获取可用 Transcription 模型列表（优先从上游 `/models` 拉取并合并内置目录） |
 | POST | `/api/transcription/run` | 调试语音转写（`multipart/form-data` 或 JSON `{ model?, audio, mediaType?, mode?, diarization?, wordTimestamp?, languageCodes?, customVocabulary?, providerOptions? }`） |
 
+### 模型目录维护接口（`GET /api/models/catalog` & `POST /api/models/sync`）
+
+供定时任务幂等同步上游模型目录（落盘于 `<DATA_DIR>/model-catalog.json`，持久化审计日志位于 `<DATA_DIR>/model-sync-audit.jsonl`），**不会修改 `settings.json` 中的 `modelParams` 或已有 `modelEnabled` 开关**。
+
+- **鉴权**：支持 `Authorization: Bearer <token>`、`x-maintain-token` 或 `x-admin-token`。配置 `MAINTAIN_TOKEN` 后，持有该令牌仅能访问这两个端点，无法访问 Key 管理、代理 Key 或系统设置接口。
+- **合并语义（固定，不接受调用方覆盖）**：
+  - 新模型：写入目录，`enabled: true`，记录 `firstSeen` / `lastSeen`；**不往 `modelParams` 写入空对象 `{}`**。
+  - 已有模型：仅更新 `type` / `pricing` / `lastSeen` / `freeCredit` / `supported`，保留原 `firstSeen` 与 `enabled`；若曾被标为 `freeCredit: false` 后重新出现，计入 `restored`。
+  - 名单中消失的活跃模型：不删除、不动参数，仅将 `freeCredit` 置为 `false` 并在 `removed` 中报告。
+  - 网关暂不支持的类型（如 `evaluation` / `realtime` / `extraction` / `unknown`）：照常登记并标 `supported: false`，不进入 `/v1/models`（除非手工配置在 `modelParams` 中）；未来接入端点后动态转正，无需重新同步。
+  - 当前已支持类型：`language`、`embedding`、`reranking` / `rerank`、`image`、`transcription`、`speech`、`video`。
+  - `search` / `fetch` 类型仅放行 `src/search.js` 已内置的别名（`perplexity/search`、`exa/search`、`tako/search`、`browserbase/search`、`parallel/search`、`deepseek/search`、`browserbase/fetch`、`deepseek/fetch`）。
+- **安全阀**：去重后 `models` 为空 / 少于 50 个，或单次 `removed` 占当前 `freeCredit !== false` 活跃模型的比例超过 20% 时，`apply` 返回 HTTP `422` 拒绝落盘；`dryRun: true` 仍返回 HTTP `200` 并附带 `blocked: true` 与 `warnings`。若磁盘上的 `model-catalog.json` 损坏，`apply` 返回 HTTP `500` 拒绝覆盖。
+- **价格比较**：忽略键顺序，`"0.0000001"` 与 `"0.00000010"` 或数值 `0.0000001` 视为等价，`null` / `{}` / 缺省视为等价，避免误报 `priceChanged`。
+- **示例**：
+
+```bash
+# 1. 对账查询当前目录
+curl http://localhost:8787/api/models/catalog \
+  -H "Authorization: Bearer $MAINTAIN_TOKEN"
+
+# 2. 预演同步（不落盘、不写 apply 审计）
+curl -X POST http://localhost:8787/api/models/sync \
+  -H "Authorization: Bearer $MAINTAIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "source": "vercel-free-credit",
+    "date": "2026-12-25",
+    "dryRun": true,
+    "models": [
+      {
+        "id": "tencent/hy4.1-flash",
+        "type": "language",
+        "pricing": { "input": "0.00000007", "output": "0.000000281" }
+      }
+    ]
+  }'
+
+# 3. 确认 diff 正常后将 dryRun 改为 false 执行 apply
+```
+
 ## 数据存储
 
 Key、代理 Key（含用量统计）、设置与图片生成历史以 JSON 明文保存在 `data/`（图片文件在 `data/images/`，已在 `.gitignore` 中）。请妥善保管服务器与 `data/` 目录访问权限。
@@ -337,7 +387,7 @@ Key、代理 Key（含用量统计）、设置与图片生成历史以 JSON 明�
 
 ## 用量统计说明
 
-- 统计范围：聊天接口 `POST /v1/chat/completions`（含搜索别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`，嵌入接口 `/v1/embeddings`、`/v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/language-model`，重排接口 `/v1/rerank`、`/v2/rerank`、`/v{1,2,3,4}/ai/reranking-model`，以及语音转写接口 `/v1/audio/transcriptions`、`/v{3,4}/ai/transcription-model`；图片不计入。
+- 统计范围：聊天接口 `POST /v1/chat/completions`（含搜索/抓取别名改写）、`/v1/completions`、`/v1/messages`、`/v1/responses`、`/v1/search`、`/v1/fetch`，嵌入接口 `/v1/embeddings`、`/v{1,2,3,4}/ai/embedding-model`、`/v{1,2,3,4}/ai/language-model`，重排接口 `/v1/rerank`、`/v2/rerank`、`/v{1,2,3,4}/ai/reranking-model`，语音转写接口 `/v1/audio/transcriptions`、`/v{3,4}/ai/transcription-model`，语音合成接口 `/v1/audio/speech`、`/v{1,2,3,4}/ai/speech-model`，以及视频生成接口 `/v1/videos`、`/v1/videos/generations`、`/v{1,2,3,4}/ai/video-model`（含 `/start`）；图片不计入。
 - 数据来源：上游响应的 `usage`、`meta.tokens` / `meta.billed_units`、`providerMetadata.google.usageMetadata` 与 `providerMetadata.gateway.cost` 字段。非流式直接解析 JSON；流式请求会在客户端未指定时注入 `stream_options.include_usage` 并旁路嗅探 SSE 尾块，兼容 OpenAI / Anthropic / Cohere / Google / AI SDK 字段命名。
 - 缓存命中率 = `cached_tokens / prompt_tokens`（取 `prompt_tokens_details.cached_tokens` 或 `cache_read_input_tokens`）。
 - 消耗 (USD) 取上游返回的 `usage.cost` 等字段，上游未返回时该列显示 `—`，tokens 统计不受影响。

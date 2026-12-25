@@ -2,10 +2,18 @@ import express from 'express';
 import { Readable } from 'node:stream';
 import { config } from './config.js';
 import { store, maskKey } from './store.js';
+import { modelCatalog } from './model-catalog.js';
 import { proxyKeyStore } from './proxy-keys.js';
 import { extractUsage, createSseUsageScanner } from './usage.js';
 import { forward, forwardWithFailover } from './gateway.js';
-import { SEARCH_PROVIDERS, rewriteSearchAliasBody, buildSearchRequestBody } from './search.js';
+import {
+  SEARCH_PROVIDERS,
+  FETCH_PROVIDERS,
+  rewriteSearchAliasBody,
+  buildSearchRequestBody,
+  rewriteFetchAliasBody,
+  buildFetchRequestBody,
+} from './search.js';
 import { BUILTIN_EMBEDDING_MODELS, normalizeEmbeddingBody } from './embeddings.js';
 import {
   BUILTIN_RERANK_MODELS,
@@ -18,6 +26,18 @@ import {
   handleOpenAiTranscription,
   normalizeAiSdkTranscriptionBody,
 } from './transcription.js';
+import {
+  BUILTIN_SPEECH_MODELS,
+  handleOpenAiSpeech,
+  normalizeAiSdkSpeechBody,
+} from './speech.js';
+import {
+  handleCreateVideoJob,
+  handleGetVideoJob,
+  handleAiSdkVideoStart,
+  handleAiSdkVideoStatus,
+  proxyVideoContent,
+} from './video.js';
 import { log } from './logger.js';
 
 const rawMultipart = express.raw({ type: 'multipart/form-data', limit: '100mb' });
@@ -43,7 +63,7 @@ function proxyAuth(req, res, next) {
 
 function pickForwardHeaders(req) {
   const extra = {};
-  for (const name of ['anthropic-version', 'anthropic-beta']) {
+  for (const name of ['anthropic-version', 'anthropic-beta', 'idempotency-key']) {
     const val = req.get(name);
     if (val) extra[name] = val;
   }
@@ -91,21 +111,43 @@ const EXTRA_MODELS = [
     name: p.label,
     type: 'search',
   })),
+  ...Object.entries(FETCH_PROVIDERS).map(([name, p]) => ({
+    id: `${name}/fetch`,
+    object: 'model',
+    owned_by: name,
+    name: p.label,
+    type: 'fetch',
+  })),
   ...BUILTIN_EMBEDDING_MODELS,
   ...BUILTIN_RERANK_MODELS,
   ...BUILTIN_TRANSCRIPTION_MODELS,
+  ...BUILTIN_SPEECH_MODELS,
 ];
 
-// 仅保留已配置且启用的模型，并尽量用上游元数据补全字段；
-// 上游未返回的模型回退到内置定义或最小占位。
+// 仅保留可用且启用的模型（modelParams 键 ∪ 目录中受支持且启用的模型，再按 modelEnabled 过滤），
+// 尽量用上游元数据补全字段；上游未返回时依次回退到内置定义、目录元数据或最小占位。
 function buildModelList(ids, upstreamModels) {
-  return ids.map((id) => upstreamModels.get(id)
-    || EXTRA_MODELS.find((m) => m.id === id)
-    || {
+  return ids.map((id) => {
+    const upstream = upstreamModels.get(id);
+    if (upstream) return upstream;
+    const extra = EXTRA_MODELS.find((m) => m.id === id);
+    if (extra) return extra;
+    const entry = modelCatalog.getEntry(id);
+    if (entry) {
+      return {
+        id,
+        object: 'model',
+        owned_by: id.includes('/') ? id.split('/')[0] : 'gateway',
+        type: entry.type,
+        ...(entry.pricing ? { pricing: entry.pricing } : {}),
+      };
+    }
+    return {
       id,
       object: 'model',
       owned_by: id.includes('/') ? id.split('/')[0] : 'gateway',
-    });
+    };
+  });
 }
 
 function snippet(text, max = 400) {
@@ -200,15 +242,23 @@ export function createProxyRouter() {
   router.use(proxyAuth);
 
   // 聊天、嵌入、重排与语音转写接口开启按代理 Key 的用量统计；images / count_tokens 不统计。
-  // model 为搜索别名（perplexity/search 等）时改写为「底层模型 + 搜索 server tool」再转发。
+  // model 为搜索/抓取别名（perplexity/search、deepseek/search、browserbase/fetch 等）时改写为「底层模型 + server tool」再转发。
   router.post('/chat/completions', (req, res) => {
-    const rewritten = rewriteSearchAliasBody(req.body || {});
-    if (rewritten?.error) {
-      return res.status(400).json({ error: { message: rewritten.error, type: 'invalid_request_error' } });
+    const rewrittenSearch = rewriteSearchAliasBody(req.body || {});
+    if (rewrittenSearch?.error) {
+      return res.status(400).json({ error: { message: rewrittenSearch.error, type: 'invalid_request_error' } });
     }
-    if (rewritten) {
-      log.debug('proxy', `搜索别名「${req.body.model}」→ ${rewritten.provider} + model=${rewritten.body.model} query=${snippet(rewritten.query, 120)}`);
-      return handleForward(req, res, '/chat/completions', true, true, rewritten.body);
+    if (rewrittenSearch) {
+      log.debug('proxy', `搜索别名「${req.body.model}」→ ${rewrittenSearch.provider} + model=${rewrittenSearch.body.model} query=${snippet(rewrittenSearch.query, 120)}`);
+      return handleForward(req, res, '/chat/completions', true, true, rewrittenSearch.body);
+    }
+    const rewrittenFetch = rewriteFetchAliasBody(req.body || {});
+    if (rewrittenFetch?.error) {
+      return res.status(400).json({ error: { message: rewrittenFetch.error, type: 'invalid_request_error' } });
+    }
+    if (rewrittenFetch) {
+      log.debug('proxy', `抓取别名「${req.body.model}」→ ${rewrittenFetch.provider} + model=${rewrittenFetch.body.model} url=${snippet(rewrittenFetch.url, 120)}`);
+      return handleForward(req, res, '/chat/completions', true, true, rewrittenFetch.body);
     }
     handleForward(req, res, '/chat/completions', true, true);
   });
@@ -227,6 +277,7 @@ export function createProxyRouter() {
   router.post('/images/generations', (req, res) => handleForward(req, res, '/images/generations', true));
   router.post('/images/edits', (req, res) => handleForward(req, res, '/images/edits', true));
   router.post('/audio/transcriptions', rawMultipart, handleOpenAiTranscription);
+  router.post('/audio/speech', handleOpenAiSpeech);
 
   // Vercel 搜索 API：POST /v1/search { query, provider?, model?, max_results?, ... }
   // 内部转成 chat/completions + vercel:<provider>_search server tool，返回标准 chat 响应。
@@ -239,8 +290,26 @@ export function createProxyRouter() {
     handleForward(req, res, '/chat/completions', true, true, built.body);
   });
 
-  // 模型列表：仅返回后台「模型参数」页里已配置且启用的模型。
-  // 尽量用上游元数据补全字段，但上游不可用时也照常返回本地配置。
+  // Vercel 网页抓取 API：POST /v1/fetch { url, provider?, model?, format?, allow_redirects?, config?, ... }
+  // 内部转成 chat/completions + vercel:<provider>_fetch server tool。
+  router.post('/fetch', (req, res) => {
+    const built = buildFetchRequestBody(req.body || {});
+    if (built.error) {
+      return res.status(400).json({ error: { message: built.error, type: 'invalid_request_error' } });
+    }
+    log.debug('proxy', `/fetch provider=${built.provider} model=${built.model} url=${snippet(built.url, 120)}`);
+    handleForward(req, res, '/chat/completions', true, true, built.body);
+  });
+
+  // 异步视频生成（REST 封装，底层走 /v4/ai/video-model/start、/status 与 /content）
+  // 注意：/videos/content 必须在 /videos/:id 之前注册。
+  router.post('/videos', handleCreateVideoJob);
+  router.post('/videos/generations', handleCreateVideoJob);
+  router.get('/videos/content', (req, res) => proxyVideoContent(req, res, 'v4'));
+  router.get('/videos/:id', handleGetVideoJob);
+
+  // 模型列表：返回 modelParams 键 ∪ 目录中受支持且启用的模型（再按 modelEnabled 过滤）。
+  // 尽量用上游元数据补全字段，但上游不可用时也照常返回本地配置/目录元数据。
   router.get('/models', async (req, res) => {
     const ids = store.enabledModelIds();
     const upstreamModels = new Map();
@@ -318,6 +387,25 @@ export function createAiSdkRouter(version = 'v4') {
       transformBody: (body) => normalizeAiSdkTranscriptionBody(body, modelId),
     });
   });
+  router.post('/speech-model', (req, res) => {
+    const modelId = req.get('ai-model-id') || '';
+    handleForward(req, res, '/speech-model', false, true, null, {
+      baseUrl,
+      modelOverride: modelId,
+      timeoutMs: 180000,
+      transformBody: (body) => normalizeAiSdkSpeechBody(body, modelId),
+    });
+  });
+  router.post('/video-model', (req, res) =>
+    handleForward(req, res, '/video-model', true, true, null, {
+      baseUrl,
+      modelOverride: req.get('ai-model-id') || '',
+      timeoutMs: 600000,
+    })
+  );
+  router.post('/video-model/start', (req, res) => handleAiSdkVideoStart(req, res, version));
+  router.post('/video-model/status', (req, res) => handleAiSdkVideoStatus(req, res, version));
+  router.get('/video-model/content', (req, res) => proxyVideoContent(req, res, version));
   router.post('/language-model', (req, res) =>
     handleForward(req, res, '/language-model', true, true, null, {
       baseUrl,

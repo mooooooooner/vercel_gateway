@@ -37,6 +37,7 @@ export const config = {
   httpsKeyFile: process.env.HTTPS_KEY_FILE || '',
   httpsCertFile: process.env.HTTPS_CERT_FILE || '',
   adminToken: process.env.ADMIN_TOKEN || '',
+  maintainToken: process.env.MAINTAIN_TOKEN || '',
   proxyApiKeys: splitList(process.env.PROXY_API_KEYS),
   gatewayBaseUrl: (process.env.GATEWAY_BASE_URL || 'https://ai-gateway.vercel.sh/v1').replace(/\/$/, ''),
   creditsUrl: process.env.GATEWAY_CREDITS_URL || 'https://ai-gateway.vercel.sh/v1/credits',

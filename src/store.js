@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config.js';
+import { modelCatalog } from './model-catalog.js';
 
 const KEYS_FILE = path.join(config.dataDir, 'keys.json');
 const SETTINGS_FILE = path.join(config.dataDir, 'settings.json');
@@ -193,20 +194,34 @@ class Store {
     return this.settings;
   }
 
-  // 已配置且启用的模型 id（用于 /v1/models）。未显式设置开关的模型默认启用。
+  // 可用模型 id（用于 /v1/models）：modelParams 键 ∪ 目录中 supported 且目录层启用的模型，
+  // 再按 settings.modelEnabled 过滤。未显式设置开关的模型默认启用。
   enabledModelIds() {
     const params = this.settings.modelParams || {};
     const enabled = this.settings.modelEnabled || {};
-    return Object.keys(params).filter((id) => enabled[id] !== false);
+    const ids = new Set(Object.keys(params));
+    for (const id of modelCatalog.supportedEnabledIds()) {
+      ids.add(id);
+    }
+    return [...ids].filter((id) => enabled[id] !== false);
   }
 
   setSettings(patch) {
     if (patch.strategy) this.settings.strategy = patch.strategy;
+    const prevParamKeys = new Set(Object.keys(this.settings.modelParams || {}));
     if (patch.modelParams && typeof patch.modelParams === 'object' && !Array.isArray(patch.modelParams)) {
       this.settings.modelParams = patch.modelParams;
     }
     if (patch.modelEnabled && typeof patch.modelEnabled === 'object' && !Array.isArray(patch.modelEnabled)) {
+      const nextParamKeys = new Set(Object.keys(this.settings.modelParams || {}));
       const cleaned = {};
+      // 保留既不在原 modelParams 也不在新 modelParams 中的开关（仅存在于目录里的模型），
+      // 防止后台「模型参数」页整对象保存时误抹目录模型的禁用状态。
+      for (const [modelId, on] of Object.entries(this.settings.modelEnabled || {})) {
+        if (!prevParamKeys.has(modelId) && !nextParamKeys.has(modelId)) {
+          cleaned[modelId] = Boolean(on);
+        }
+      }
       for (const [modelId, on] of Object.entries(patch.modelEnabled)) {
         const id = String(modelId || '').trim();
         if (!id) continue;
@@ -219,6 +234,23 @@ class Store {
     }
     this.saveSettings();
     return this.settings;
+  }
+
+  // 单独更新单个或多个模型的 settings.modelEnabled 开关（不影响其他条目或 modelParams）。
+  setModelEnabledMany(ids, enabled) {
+    const flag = Boolean(enabled);
+    if (!this.settings.modelEnabled || typeof this.settings.modelEnabled !== 'object') {
+      this.settings.modelEnabled = {};
+    }
+    let changed = 0;
+    for (const rawId of ids) {
+      const id = String(rawId || '').trim();
+      if (!id) continue;
+      this.settings.modelEnabled[id] = flag;
+      changed++;
+    }
+    if (changed > 0) this.saveSettings();
+    return changed;
   }
 }
 

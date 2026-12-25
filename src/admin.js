@@ -8,6 +8,8 @@ import { attachImageRoutes } from './images.js';
 import { attachEmbeddingRoutes } from './embeddings.js';
 import { attachRerankRoutes } from './rerank.js';
 import { attachTranscriptionRoutes } from './transcription.js';
+import { attachSpeechRoutes } from './speech.js';
+import { modelCatalog } from './model-catalog.js';
 
 const rawMultipart = express.raw({ type: 'multipart/form-data', limit: '100mb' });
 
@@ -142,6 +144,55 @@ export function createAdminRouter() {
       patch.search = search;
     }
     res.json(store.setSettings(patch));
+  });
+
+  // 模型目录启停（仅管理员令牌可操作，MAINTAIN_TOKEN 无权访问）。
+  // body: { id?: string, ids?: string[], enabled: boolean }
+  router.patch('/models/catalog/enabled', (req, res) => {
+    const { id, ids, enabled } = req.body || {};
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({ error: { message: 'enabled 必须为布尔值' } });
+    }
+    const rawList = Array.isArray(ids) ? ids : (id !== undefined ? [id] : []);
+    const targets = [...new Set(rawList.map((x) => String(x || '').trim()).filter(Boolean))];
+    if (targets.length === 0) {
+      return res.status(400).json({ error: { message: '缺少 id 或 ids' } });
+    }
+
+    const inCatalog = targets.filter((m) => modelCatalog.getEntry(m) !== null);
+    const params = store.getSettings().modelParams || {};
+    const curEnabledMap = store.getSettings().modelEnabled || {};
+    const updatedSet = new Set();
+
+    if (inCatalog.length > 0) {
+      const result = modelCatalog.setEnabled(inCatalog, enabled);
+      if (result.error) {
+        return res.status(500).json({ error: { message: result.error, type: result.code || 'catalog_error' } });
+      }
+      for (const m of result.updatedIds) updatedSet.add(m);
+    }
+
+    // 同步 settings.modelEnabled：
+    // 1) 手工独有（仅在 modelParams）的模型直接写 settings.modelEnabled；
+    // 2) 若从目录视图重新启用且 settings.modelEnabled[m] 曾被置 false，一并解除覆盖，保证开关立即可见生效。
+    const settingsUpdates = [];
+    for (const m of targets) {
+      const inParams = Object.hasOwn(params, m);
+      if (inCatalog.includes(m)) {
+        if (enabled && curEnabledMap[m] === false) settingsUpdates.push(m);
+      } else if (inParams) {
+        settingsUpdates.push(m);
+        updatedSet.add(m);
+      }
+    }
+    if (settingsUpdates.length > 0) {
+      store.setModelEnabledMany(settingsUpdates, enabled);
+    }
+
+    const updatedIds = [...updatedSet];
+    const notFoundIds = targets.filter((m) => !updatedSet.has(m));
+    log.info('admin', `模型目录${enabled ? '启用' : '停用'} ${updatedIds.length} 个${notFoundIds.length ? `（未找到 ${notFoundIds.length} 个）` : ''}`);
+    res.json({ enabled, updatedIds, notFoundIds });
   });
 
   // 列出所有 key（脱敏）
@@ -539,6 +590,7 @@ export function createAdminRouter() {
   attachEmbeddingRoutes(router);
   attachRerankRoutes(router);
   attachTranscriptionRoutes(router, rawMultipart);
+  attachSpeechRoutes(router);
 
   return router;
 }

@@ -12,7 +12,11 @@ const VIEWS = {
   },
   params: {
     title: '模型参数',
-    subtitle: '配置搜索 API 默认设置、按模型注入请求体参数及 /v1/models 启用开关',
+    subtitle: '配置搜索/抓取 API 默认设置、按模型注入请求体参数及启停开关',
+  },
+  catalog: {
+    title: '模型目录',
+    subtitle: '查看同步的模型全貌，按类型、支持状态与 Free Credit 筛选并一键启停',
   },
   images: {
     title: '图片生成',
@@ -29,6 +33,10 @@ const VIEWS = {
   transcription: {
     title: '语音转写',
     subtitle: '调试 Gemini Transcribe 1 等语音转文字模型（兼容 /v1/audio/transcriptions 与 /v4/ai/transcription-model）',
+  },
+  speech: {
+    title: '语音合成',
+    subtitle: '调试 Fish Audio / OpenAI / Inworld / ElevenLabs 等 TTS 模型（兼容 /v1/audio/speech 与 /v4/ai/speech-model）',
   },
   logs: {
     title: '运行日志',
@@ -106,6 +114,16 @@ const state = {
   transcriptionFile: null,
   transcriptionAudioUrl: '',
   latestTranscription: null,
+  // 模型目录
+  catalogData: null,
+  catalogFilterType: 'all',
+  catalogFilterSupported: 'all',
+  catalogFilterFree: 'all',
+  catalogFilterEnabled: 'all',
+  catalogSearch: '',
+  // 语音合成
+  speechModelsLoaded: false,
+  speechAudioUrl: '',
 };
 
 // ================= 通用工具 =================
@@ -345,6 +363,7 @@ function updateEndpointsUI() {
     '#anthropic-url': origin,
     '#rerank-url': origin + '/v2/rerank',
     '#transcribe-url': origin + '/v1/audio/transcriptions',
+    '#speech-url': origin + '/v1/audio/speech',
     '#aisdk-url': origin + '/v4/ai',
     '#sidebar-proxy-url': origin + '/v1',
   };
@@ -419,10 +438,12 @@ function switchView(view, updateHash = true) {
 
   if (view === 'logs') startLogStream();
   if (view === 'params') renderParamCards();
+  if (view === 'catalog') loadCatalog();
   if (view === 'images') loadImageHistory();
   if (view === 'embeddings') loadEmbeddingModels();
   if (view === 'rerank') loadRerankModels();
   if (view === 'transcription') loadTranscriptionModels();
+  if (view === 'speech') loadSpeechModels();
   if (view === 'pkeys') loadProxyKeys();
 }
 
@@ -3298,6 +3319,309 @@ $('#btn-log-clear').addEventListener('click', () => {
   rerenderLogConsole();
 });
 
+// ================= 3.5 模型目录 =================
+function fmtPricingBrief(pricing) {
+  if (!pricing || typeof pricing !== 'object') return '—';
+  const entries = Object.entries(pricing);
+  if (entries.length === 0) return '—';
+  const parts = entries.slice(0, 3).map(([k, v]) => {
+    if (v === '0' || v === 0) return `${k}: $0`;
+    return `${k}: ${String(v)}`;
+  });
+  return parts.join(' · ') + (entries.length > 3 ? ` +${entries.length - 3}` : '');
+}
+
+function getFilteredCatalogModels() {
+  const models = state.catalogData?.models || [];
+  const q = state.catalogSearch.trim().toLowerCase();
+  return models.filter((m) => {
+    if (state.catalogFilterType !== 'all' && m.type !== state.catalogFilterType) return false;
+    if (state.catalogFilterSupported === 'supported' && !m.supported) return false;
+    if (state.catalogFilterSupported === 'unsupported' && m.supported) return false;
+    if (state.catalogFilterFree === 'active' && !m.freeCredit) return false;
+    if (state.catalogFilterFree === 'removed' && m.freeCredit) return false;
+    if (state.catalogFilterEnabled === 'enabled' && !m.enabled) return false;
+    if (state.catalogFilterEnabled === 'disabled' && m.enabled) return false;
+    if (q) {
+      const hay = `${m.id} ${m.type}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderCatalogStats(data) {
+  const s = data?.stats || { total: 0, activeFreeCredit: 0, supported: 0, enabled: 0, inModelList: 0, manualOnly: 0 };
+  const cards = [
+    { label: '目录总数', value: s.total, desc: `已启用 ${s.enabled} 个`, accent: 'text-base-content' },
+    { label: 'Free 活跃', value: s.activeFreeCredit, desc: `已移出 ${Math.max(0, s.total - s.activeFreeCredit)} 个`, accent: 'text-primary' },
+    { label: '网关支持', value: s.supported, desc: `暂不支持 ${Math.max(0, s.total - s.supported)} 个`, accent: 'text-success' },
+    { label: '在 /v1/models', value: s.inModelList, desc: '目录下已对外暴露', accent: 'text-info' },
+    { label: '手工独有', value: s.manualOnly, desc: '仅在模型参数中配置', accent: 'text-base-content/75' },
+  ];
+  $('#catalog-stats').innerHTML = cards.map((c) => `
+    <div class="card card-border bg-base-100 shadow-xs">
+      <div class="stat px-4 py-3.5">
+        <div class="stat-title text-xs">${c.label}</div>
+        <div class="stat-value font-display text-2xl font-semibold tabular-nums mt-0.5 ${c.accent}">${c.value}</div>
+        <div class="stat-desc text-[11px] mt-1">${c.desc}</div>
+      </div>
+    </div>`).join('');
+  $('#nav-badge-catalog').textContent = String(s.total);
+}
+
+function syncCatalogTypeOptions(models) {
+  const sel = $('#catalog-filter-type');
+  const prev = state.catalogFilterType;
+  const counts = new Map();
+  for (const m of models || []) counts.set(m.type, (counts.get(m.type) || 0) + 1);
+  const types = [...counts.keys()].sort();
+  sel.innerHTML = `<option value="all">全部类型（${(models || []).length}）</option>`
+    + types.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}（${counts.get(t)}）</option>`).join('');
+  if (prev !== 'all' && !counts.has(prev)) {
+    state.catalogFilterType = 'all';
+    sel.value = 'all';
+  } else {
+    sel.value = prev;
+  }
+}
+
+function renderCatalog() {
+  const data = state.catalogData;
+  if (!data) return;
+  renderCatalogStats(data);
+  syncCatalogTypeOptions(data.models);
+
+  $('#catalog-meta-source').textContent = data.source || '未同步';
+  $('#catalog-meta-date').textContent = data.lastSyncDate ? `名单日期 ${data.lastSyncDate}` : '—';
+  $('#catalog-meta-updated').textContent = data.updatedAt ? `更新于 ${fmtTime(data.updatedAt)}` : '—';
+
+  const errEl = $('#catalog-error-banner');
+  if (data.catalogError) {
+    errEl.textContent = `目录文件损坏（apply 与启停写入已锁定）：${data.catalogError}`;
+    errEl.hidden = false;
+  } else {
+    errEl.hidden = true;
+  }
+
+  const manualBanner = $('#catalog-manual-banner');
+  const manualList = data.manualOnlyModels || [];
+  if (manualList.length > 0) {
+    $('#catalog-manual-text').textContent = `手工独有模型（仅在「模型参数」页配置，不在同步目录中，共 ${manualList.length} 个）：${manualList.slice(0, 8).join('、')}${manualList.length > 8 ? '…' : ''}`;
+    manualBanner.hidden = false;
+  } else {
+    manualBanner.hidden = true;
+  }
+
+  const total = (data.models || []).length;
+  const rows = getFilteredCatalogModels();
+  $('#catalog-visible-count').textContent = `显示 ${rows.length} / ${total}`;
+  $('#catalog-empty').hidden = total > 0;
+  $('#catalog-no-match').hidden = total === 0 || rows.length > 0;
+
+  const body = $('#catalog-body');
+  body.innerHTML = rows.map((m) => `
+    <tr class="hover:bg-base-200/55 transition-colors">
+      <td>
+        <div class="font-mono text-xs font-medium break-all">${escapeHtml(m.id)}</div>
+        <div class="flex flex-wrap gap-1 mt-0.5">
+          ${m.inModelList ? '<span class="badge badge-xs badge-soft badge-info">/v1/models</span>' : ''}
+          ${m.hasParams ? '<span class="badge badge-xs badge-soft badge-secondary">含默认参数</span>' : ''}
+        </div>
+      </td>
+      <td><span class="badge badge-xs badge-ghost font-mono">${escapeHtml(m.type)}</span></td>
+      <td>
+        ${m.supported
+          ? '<span class="badge badge-xs badge-soft badge-success">支持</span>'
+          : '<span class="badge badge-xs badge-ghost text-base-content/55">暂不支持</span>'}
+      </td>
+      <td>
+        ${m.freeCredit
+          ? '<span class="badge badge-xs badge-soft badge-primary">活跃</span>'
+          : '<span class="badge badge-xs badge-soft badge-warning">已移出</span>'}
+      </td>
+      <td class="font-mono text-[11px] text-base-content/70 max-w-[260px] truncate" title="${escapeHtml(m.pricing ? JSON.stringify(m.pricing) : '')}">${escapeHtml(fmtPricingBrief(m.pricing))}</td>
+      <td class="text-[11px] font-mono text-base-content/65 whitespace-nowrap tabular-nums">
+        <div>${escapeHtml(m.firstSeen || '—')}</div>
+        <div class="opacity-65">${escapeHtml(m.lastSeen || '—')}</div>
+      </td>
+      <td class="text-center">
+        <input type="checkbox" class="toggle toggle-success toggle-sm catalog-toggle" data-model-id="${escapeHtml(m.id)}" ${m.enabled ? 'checked' : ''} aria-label="启用或停用模型" />
+      </td>
+    </tr>`).join('');
+
+  body.querySelectorAll('.catalog-toggle').forEach((chk) => {
+    chk.addEventListener('change', async () => {
+      const id = chk.dataset.modelId;
+      const enabled = chk.checked;
+      chk.disabled = true;
+      try {
+        await api('/api/models/catalog/enabled', {
+          method: 'PATCH',
+          body: JSON.stringify({ id, enabled }),
+        });
+        toast(`已${enabled ? '启用' : '停用'} ${id}`, 'ok');
+        await loadCatalog(true);
+      } catch (err) {
+        chk.checked = !enabled;
+        if (err.message !== 'unauthorized') toast(err.message, 'err');
+      } finally {
+        chk.disabled = false;
+      }
+    });
+  });
+}
+
+async function loadCatalog(silent = false) {
+  try {
+    const data = await api('/api/models/catalog');
+    state.catalogData = data;
+    renderCatalog();
+  } catch (err) {
+    if (!silent && err.message !== 'unauthorized') toast(err.message, 'err');
+  }
+}
+
+async function bulkToggleFilteredCatalog(enabled) {
+  const rows = getFilteredCatalogModels();
+  if (rows.length === 0) return toast('当前筛选结果为空', 'warn');
+  const ok = await confirmDialog({
+    title: enabled ? '批量启用筛选模型' : '批量停用筛选模型',
+    message: `确定要将当前筛选出的 ${rows.length} 个模型全部${enabled ? '启用' : '停用'}吗？`,
+    confirmText: enabled ? '全部启用' : '全部停用',
+    variant: enabled ? 'primary' : 'warning',
+  });
+  if (!ok) return;
+  try {
+    const r = await api('/api/models/catalog/enabled', {
+      method: 'PATCH',
+      body: JSON.stringify({ ids: rows.map((m) => m.id), enabled }),
+    });
+    toast(`已${enabled ? '启用' : '停用'} ${r.updatedIds?.length || 0} 个模型`, 'ok');
+    await loadCatalog(true);
+  } catch (err) {
+    if (err.message !== 'unauthorized') toast(err.message, 'err');
+  }
+}
+
+$('#btn-catalog-refresh').addEventListener('click', () => loadCatalog());
+$('#btn-catalog-enable-filtered').addEventListener('click', () => bulkToggleFilteredCatalog(true));
+$('#btn-catalog-disable-filtered').addEventListener('click', () => bulkToggleFilteredCatalog(false));
+$('#catalog-filter-type').addEventListener('change', (e) => { state.catalogFilterType = e.target.value; renderCatalog(); });
+$('#catalog-filter-supported').addEventListener('change', (e) => { state.catalogFilterSupported = e.target.value; renderCatalog(); });
+$('#catalog-filter-free').addEventListener('change', (e) => { state.catalogFilterFree = e.target.value; renderCatalog(); });
+$('#catalog-filter-enabled').addEventListener('change', (e) => { state.catalogFilterEnabled = e.target.value; renderCatalog(); });
+$('#catalog-search').addEventListener('input', (e) => {
+  state.catalogSearch = e.target.value;
+  $('#catalog-search-clear').classList.toggle('hidden', !state.catalogSearch);
+  renderCatalog();
+});
+$('#catalog-search-clear').addEventListener('click', () => {
+  state.catalogSearch = '';
+  $('#catalog-search').value = '';
+  $('#catalog-search-clear').classList.add('hidden');
+  renderCatalog();
+});
+$('#btn-catalog-reset-filter').addEventListener('click', () => {
+  state.catalogFilterType = 'all';
+  state.catalogFilterSupported = 'all';
+  state.catalogFilterFree = 'all';
+  state.catalogFilterEnabled = 'all';
+  state.catalogSearch = '';
+  $('#catalog-filter-supported').value = 'all';
+  $('#catalog-filter-free').value = 'all';
+  $('#catalog-filter-enabled').value = 'all';
+  $('#catalog-search').value = '';
+  $('#catalog-search-clear').classList.add('hidden');
+  renderCatalog();
+});
+
+// ================= 7.5 语音合成 =================
+async function loadSpeechModels() {
+  if (state.speechModelsLoaded) return;
+  try {
+    const r = await api('/api/speech/models');
+    const items = r.items || [];
+    $('#speech-model-list').innerHTML = items.map((m) => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name || m.id)}</option>`).join('');
+    state.speechModelsLoaded = true;
+  } catch {}
+}
+
+$$('.speech-chip').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    $('#speech-model').value = btn.dataset.model;
+    $$('.speech-chip').forEach((b) => {
+      const active = b === btn;
+      b.classList.toggle('btn-primary', active);
+      b.classList.toggle('btn-ghost', !active);
+      b.classList.toggle('border', !active);
+      b.classList.toggle('border-base-300', !active);
+    });
+  });
+});
+
+$('#btn-speech-sample').addEventListener('click', () => {
+  $('#speech-text').value = '你好，这是通过 Vercel AI Gateway 语音合成接口生成的测试音频。';
+});
+
+$('#btn-speech-run').addEventListener('click', async () => {
+  const errEl = $('#speech-form-error');
+  const model = $('#speech-model').value.trim();
+  const text = $('#speech-text').value.trim();
+  const voice = $('#speech-voice').value.trim();
+  const outputFormat = $('#speech-format').value;
+  const speedRaw = $('#speech-speed').value.trim();
+  const instructions = $('#speech-instructions').value.trim();
+
+  if (!text) {
+    errEl.textContent = '请输入待合成文本';
+    errEl.hidden = false;
+    return;
+  }
+  errEl.hidden = true;
+
+  const payload = { model, text, outputFormat };
+  if (voice) payload.voice = voice;
+  if (speedRaw) payload.speed = Number(speedRaw);
+  if (instructions) payload.instructions = instructions;
+
+  const btn = $('#btn-speech-run');
+  setBtnLoading(btn, true, '合成中…');
+  try {
+    const r = await api('/api/speech/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const binStr = atob(r.audioBase64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    const blob = new Blob([bytes], { type: r.mediaType || 'audio/mpeg' });
+    if (state.speechAudioUrl) URL.revokeObjectURL(state.speechAudioUrl);
+    state.speechAudioUrl = URL.createObjectURL(blob);
+
+    $('#speech-audio-player').src = state.speechAudioUrl;
+    const dl = $('#btn-speech-download');
+    dl.href = state.speechAudioUrl;
+    dl.download = `speech.${r.format || 'mp3'}`;
+    const sizeKb = (r.bytes / 1024).toFixed(1);
+    const metaBadges = [
+      `<span class="badge badge-sm badge-soft badge-primary font-mono">${escapeHtml(r.model)}</span>`,
+      `<span class="badge badge-sm badge-ghost">${escapeHtml(r.format || 'mp3')} · ${sizeKb} KB</span>`,
+      `<span class="badge badge-sm badge-ghost tabular-nums">${r.elapsedMs} ms</span>`,
+    ];
+    if (r.usage?.cost != null) metaBadges.push(`<span class="badge badge-sm badge-soft badge-success tabular-nums">${fmtMoney(r.usage.cost)}</span>`);
+    $('#speech-summary-meta').innerHTML = metaBadges.join('');
+    $('#speech-result').hidden = false;
+    toast('语音合成完成', 'ok');
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.hidden = false;
+    if (err.message !== 'unauthorized') toast(err.message, 'err');
+  } finally {
+    setBtnLoading(btn, false);
+  }
+});
+
 $('#debug-toggle').addEventListener('change', async (e) => {
   try {
     const r = await api('/api/debug', { method: 'PUT', body: JSON.stringify({ debug: e.target.checked }) });
@@ -3355,10 +3679,15 @@ async function loadAll() {
 
   await loadAll();
   loadDebugState();
-  // 静默拉取一次代理 Key 数量用于侧栏角标
+  // 静默拉取代理 Key 与模型目录数量用于侧栏角标
   api('/api/proxy-keys').then((r) => {
     state.pkeys = r.items || [];
     $('#nav-badge-pkeys').textContent = String(state.pkeys.length);
     if (state.activeView === 'pkeys') renderProxyKeysAll();
+  }).catch(() => {});
+  api('/api/models/catalog').then((d) => {
+    state.catalogData = d;
+    $('#nav-badge-catalog').textContent = String(d?.stats?.total ?? 0);
+    if (state.activeView === 'catalog') renderCatalog();
   }).catch(() => {});
 })();

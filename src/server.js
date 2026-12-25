@@ -4,6 +4,7 @@ import https from 'node:https';
 import path from 'node:path';
 import { config, ROOT } from './config.js';
 import { createAdminRouter } from './admin.js';
+import { createModelSyncRouter } from './model-sync.js';
 import { createProxyRouter, createV2ProxyRouter, createAiSdkRouter } from './proxy.js';
 import { proxyKeyStore } from './proxy-keys.js';
 import { log } from './logger.js';
@@ -62,6 +63,9 @@ app.get('/api/logs/stream', (req, res) => {
   });
 });
 
+// 模型目录维护 API（支持 MAINTAIN_TOKEN 最小权限，必须先于 adminRouter 注册）
+app.use('/api', createModelSyncRouter());
+
 // 管理 API
 app.use('/api', createAdminRouter());
 
@@ -108,6 +112,10 @@ server.listen(config.port, () => {
   if (config.upstreamProxyUrl) console.log(`  ▸ 上游代理:  ${config.upstreamProxyUrl}`);
   console.log(`  ▸ 代理 Key:  ${proxyKeyStore.count()} 个（后台「代理 Key」页管理）`);
   if (!config.adminToken) console.log('  ⚠ 未设置 ADMIN_TOKEN，管理后台无鉴权！');
+  if (config.maintainToken) {
+    console.log('  ▸ 维护令牌:  已配置 MAINTAIN_TOKEN（仅限 /api/models/catalog 与 /api/models/sync）');
+    if (!config.adminToken) console.log('  ⚠ 未设置 ADMIN_TOKEN，除模型维护接口外其他 /api 管理接口仍无鉴权！');
+  }
   if (proxyKeyStore.count() === 0) console.log('  ⚠ 未配置任何代理 Key，代理接口无鉴权！');
   console.log('');
   log.info('system', `服务已启动，${protocol.toUpperCase()} 端口 ${config.port}，Debug=${config.debug ? '开' : '关'}`);
